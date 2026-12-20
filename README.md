@@ -2,15 +2,16 @@
 
 Rust workspace for a quantum compiler designed for large circuits (target: 10M gates, ~2 GB peak RAM, a few minutes on a laptop).
 
-## Status: M0 (foundations)
+## Status: M0 (foundations) and M1 (QASM frontend) complete
 
-M0 delivers the correctness oracle and the IR shape that later milestones depend on:
-
-- `qcc-core` — compact arena IR (`Circuit`), universal gate set + documented matrix conventions, validation, deterministic random circuit generation.
+- `qcc-core` — compact arena IR (`Circuit`) with gates, measurement, reset, and barrier; universal gate set + documented matrix conventions; validation; deterministic random circuit generation.
 - `qcc-sim` — dense statevector simulator (universal, with measurement/reset) and Aaronson–Gottesman stabilizer simulator (Clifford + measurement/reset).
 - `qcc-verify` — full-unitary equivalence up to global phase (small circuits) and stabilizer-vs-statevector state checking.
+- `qcc-parse` — streaming hand-written lexer; recursive-descent QASM 2 parser that lowers statements straight into `Circuit`; built-in `qelib1.inc` gate table with verified decompositions (`u1/u2/p/cy/ch/crz/ccx`); QASM 2 printer; round-trip, oracle, and fuzz-smoke tests.
 
-Nothing here is a wrapper around an existing quantum SDK: the IR, simulators, and equivalence checks are implemented in this workspace.
+Nothing here is a wrapper around an existing quantum SDK: the IR, simulators, equivalence checks, lexer, parser, and printer are implemented in this workspace.
+
+M1 deferred to M1.5 (clear parse errors today): user-defined `gate` declarations, `opaque`, and classical `if (creg == N) op;`.
 
 ## Design budgets (acceptance criteria)
 
@@ -20,9 +21,12 @@ Nothing here is a wrapper around an existing quantum SDK: the IR, simulators, an
 | `Node` size | 12 bytes | `qcc-core` test `node_is_twelve_bytes` |
 | IR thread safety | `Circuit: Send + Sync`, no interior mutability | `qcc-core` test `circuit_is_send_sync` |
 | Pass determinism | parallel output byte-identical to serial | M2 (pass engine) |
+| QASM parse | 10M gates in < 5 s, < 1 GB peak | `parse_scale` bench, `tests/parser.rs` |
 | End-to-end scale | 10M gates, < 2 GB RSS, < 5 min | M6–M7 |
 
-## M0 measurements (release build, Apple Silicon)
+## Measurements (release build, Apple Silicon)
+
+M0:
 
 | Workload | Result |
 |----------|--------|
@@ -31,6 +35,15 @@ Nothing here is a wrapper around an existing quantum SDK: the IR, simulators, an
 | IR validate, 10M gates | 0.024 s |
 | Statevector, 16 qubits × 2000 gates | 0.173 s |
 | Stabilizer, 256 qubits × 20k gates | 0.051 s |
+
+M1:
+
+| Workload | Result |
+|----------|--------|
+| Lexer, 10M gates (160 MiB source, 100M tokens) | 1.31 s, 77 Mtok/s |
+| Parse 1M gates | 0.33 s, 23.8 MiB IR |
+| Parse 5M gates | 1.64 s, 119.2 MiB IR |
+| Parse 10M gates (`parse_file`, streaming) | 3.34 s, 238.4 MiB IR (25.0 B/gate), peak RSS ≈ 131 MiB (macOS may compress zero-heavy pages) |
 
 ## Matrix conventions
 
@@ -46,8 +59,10 @@ cargo test --workspace                 # correctness oracles
 cargo clippy --workspace --all-targets -- -D warnings
 cargo bench -p qcc-core --bench ir_scale    # IR build/validate/bytes at 1M, 10M gates
 cargo bench -p qcc-sim --bench sim_scale    # statevector + stabilizer timings
+cargo bench -p qcc-parse --bench lexer_scale   # lexer throughput
+cargo bench -p qcc-parse --bench parse_scale   # QASM file → Circuit at 1M, 5M, 10M gates
 ```
 
 ## Roadmap (high level)
 
-M0 oracle + IR → M1 QASM frontend → M2 pass engine (plan/commit, deterministic parallel merge) → M3 synthesis → M4 targets + mapping/routing → M5 scheduling → M6 CLI/backends → M7 scale hardening → M8 logical QEC IR → M9 magic states + fault injection → M10 decoder interface → M11+ qLDPC, neutral-atom movement, distributed.
+M0 oracle + IR ✓ → M1 QASM frontend ✓ (M1.5: `if`, user-defined gates) → M2 pass engine (plan/commit, deterministic parallel merge) → M3 synthesis → M4 targets + mapping/routing → M5 scheduling → M6 CLI/backends → M7 scale hardening → M8 logical QEC IR → M9 magic states + fault injection → M10 decoder interface → M11+ qLDPC, neutral-atom movement, distributed.

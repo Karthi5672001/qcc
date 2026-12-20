@@ -15,3 +15,7 @@ qcc-verify = { path = "../qcc-verify" }
 [[bench]]
 name = "lexer_scale"
 harness = false
+
+[[bench]]
+name = "parse_scale"
+harness = false
