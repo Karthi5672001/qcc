@@ -2,7 +2,7 @@
 
 Rust workspace for a quantum compiler designed for large circuits (target: 10M gates, ~2 GB peak RAM, a few minutes on a laptop).
 
-## Status: M0, M1, M1.5, M2, M3, M4, M5, M6, M7, M8, M9, and M10 complete
+## Status: M0–M10 complete; M11+ (qLDPC, architectures) in progress
 
 - `qcc-core` — compact arena IR (`Circuit`) with gates, measurement, reset, barrier, and classically guarded regions (`IF ... END_IF` + condition table, conditions on clbit ranges, little-endian); universal gate set + documented matrix conventions; validation; deterministic random circuit generation.
 - `qcc-sim` — dense statevector simulator (universal, with measurement/reset, classical-bit tracking, and `if` execution) and Aaronson–Gottesman stabilizer simulator (Clifford + measurement/reset + classical state); both skip guarded regions without consuming randomness.
@@ -132,4 +132,4 @@ cargo run -p qcc-cli --bin qcc -- compile out.qcc --format qasm
 
 ## Roadmap (high level)
 
-M0 oracle + IR ✓ → M1 QASM frontend ✓ → M1.5 user gates, `opaque`, `if` ✓ → M2 pass engine + peephole ✓ → M3 synthesis (1q/ZYZ, KAK 2q, QSD n-qubit, native lowering) ✓ → M4 targets + mapping/routing ✓ → M5 scheduling (ASAP/ALAP timing, barriers, guards) ✓ → M6 CLI/backends + lossless JSON/binary ✓ → M7 scale hardening (streaming I/O, atomic output, in-place layout restore, 10M-node end-to-end budget met) ✓ → M8 logical QEC IR (first-class logical ops, stabilizer codes, lowering) ✓ → M9 magic states + fault injection ✓ → M10 decoder interface ✓ → M11+ qLDPC, neutral-atom movement, distributed.
+M0 oracle + IR ✓ → M1 QASM frontend ✓ → M1.5 user gates, `opaque`, `if` ✓ → M2 pass engine + peephole ✓ → M3 synthesis (1q/ZYZ, KAK 2q, QSD n-qubit, native lowering) ✓ → M4 targets + mapping/routing ✓ → M5 scheduling (ASAP/ALAP timing, barriers, guards) ✓ → M6 CLI/backends + lossless JSON/binary ✓ → M7 scale hardening (streaming I/O, atomic output, in-place layout restore, 10M-node end-to-end budget met) ✓ → M8 logical QEC IR (first-class logical ops, stabilizer codes, lowering) ✓ → M9 magic states + fault injection ✓ → M10 decoder interface ✓ → M11+ qLDPC ✓ (hypergraph product codes) , neutral-atom movement, distributed.

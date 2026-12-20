@@ -503,6 +503,183 @@ impl StabilizerCode {
         None
     }
 
+    /// Build a CSS code from parity-check matrices, computing its logical
+    /// operators automatically.
+    ///
+    /// `hx` and `hz` list the qubit support of each X and Z stabilizer row.
+    /// The matrices must be orthogonal (`H_X H_Z^T = 0` over GF(2)). Logical Z
+    /// operators are representative vectors of `ker(H_X) / rowspace(H_Z)`,
+    /// logical X operators of `ker(H_Z) / rowspace(H_X)`, then paired so that
+    /// `X_i` anticommutes with `Z_i` and commutes with every other generator.
+    pub fn from_css_matrices(
+        name: impl Into<String>,
+        n: usize,
+        hx: &[Vec<usize>],
+        hz: &[Vec<usize>],
+    ) -> Result<Self, CodeError> {
+        use crate::gf2;
+        let hx_bits = rows_to_bits(hx, n);
+        let hz_bits = rows_to_bits(hz, n);
+        for x in &hx_bits {
+            for z in &hz_bits {
+                let parity = x
+                    .iter()
+                    .zip(z.iter())
+                    .map(|(a, b)| (a & b).count_ones())
+                    .sum::<u32>()
+                    % 2;
+                if parity != 0 {
+                    return Err(CodeError::CssStructure("H_X and H_Z are not orthogonal"));
+                }
+            }
+        }
+        let kernel_x = gf2::nullspace(&hx_bits, n);
+        let kernel_z = gf2::nullspace(&hz_bits, n);
+        let (rowspace_x, _) = gf2::rref(hx_bits);
+        let (rowspace_z, _) = gf2::rref(hz_bits);
+
+        let mut span_z = rowspace_z.clone();
+        let mut z_quotient: Vec<Vec<u64>> = Vec::new();
+        for v in &kernel_x {
+            if !gf2::in_span(&span_z, v) {
+                span_z.push(v.clone());
+                z_quotient.push(v.clone());
+            }
+        }
+        let mut span_x = rowspace_x.clone();
+        let mut x_quotient: Vec<Vec<u64>> = Vec::new();
+        for v in &kernel_z {
+            if !gf2::in_span(&span_x, v) {
+                span_x.push(v.clone());
+                x_quotient.push(v.clone());
+            }
+        }
+        let k = z_quotient.len();
+        if x_quotient.len() != k {
+            return Err(CodeError::CssStructure(
+                "X and Z logical quotient spaces have different dimensions",
+            ));
+        }
+
+        // Pairing matrix S[i][j] = <X_i, Z_j> (X_i has only X support, Z_j only
+        // Z support, so this is the ordinary GF(2) dot product).
+        let words = gf2::words_for(k.max(1));
+        let mut pairing = vec![0u64; k * words];
+        for (i, x) in x_quotient.iter().enumerate() {
+            for (j, z) in z_quotient.iter().enumerate() {
+                let parity = x
+                    .iter()
+                    .zip(z.iter())
+                    .map(|(a, b)| (a & b).count_ones())
+                    .sum::<u32>()
+                    % 2;
+                if parity == 1 {
+                    pairing[i * words + j / 64] |= 1 << (j % 64);
+                }
+            }
+        }
+        let pairing_rows: Vec<Vec<u64>> = (0..k)
+            .map(|i| pairing[i * words..(i + 1) * words].to_vec())
+            .collect();
+        let inv = gf2::inverse(&pairing_rows, k).ok_or(CodeError::CssStructure(
+            "logical pairing matrix is singular",
+        ))?;
+
+        // Z'_b = sum_c inv[c][b] Z_c.
+        let mut logical_z_vectors: Vec<Vec<u64>> = Vec::with_capacity(k);
+        for b in 0..k {
+            let mut v = vec![0u64; gf2::words_for(n)];
+            for (c_idx, z) in z_quotient.iter().enumerate() {
+                if gf2::bit(&inv[c_idx], b) {
+                    gf2::xor_into(&mut v, z);
+                }
+            }
+            logical_z_vectors.push(v);
+        }
+
+        let zero = vec![0u64; gf2::words_for(n)];
+        let mut stabilizers = Vec::with_capacity(hx.len() + hz.len());
+        for row in hx {
+            stabilizers.push(pauli_from_xz(&row_bits(row, n), &zero, n)?);
+        }
+        for row in hz {
+            stabilizers.push(pauli_from_xz(&zero, &row_bits(row, n), n)?);
+        }
+        let logical_x: Vec<PauliString> = x_quotient
+            .iter()
+            .map(|v| pauli_from_xz(v, &zero, n))
+            .collect::<Result<_, _>>()?;
+        let logical_z: Vec<PauliString> = logical_z_vectors
+            .iter()
+            .map(|v| pauli_from_xz(&zero, v, n))
+            .collect::<Result<_, _>>()?;
+        // The supplied matrices may have dependent rows; keep a basis.
+        let mut basis = Gf2Basis::new(2 * n.div_ceil(64));
+        let mut independent = Vec::with_capacity(stabilizers.len());
+        for s in stabilizers {
+            let mut v = s.x_bits().to_vec();
+            v.extend_from_slice(s.z_bits());
+            if basis.insert(v) {
+                independent.push(s);
+            }
+        }
+        Self::new(name, n, k, independent, logical_x, logical_z)
+    }
+
+    /// Hypergraph product code of two classical parity-check matrices.
+    ///
+    /// `h1` is an `m1 x n1` binary matrix (rows are the support of each check)
+    /// and `h2` is `m2 x n2`. The quantum code has `n1*n2 + m1*m2` qubits and
+    /// `k = k1*k2 + k1^T*k2^T` logical qubits, where `k_i = n_i - rank(h_i)`
+    /// and `k_i^T = m_i - rank(h_i)`.
+    pub fn hypergraph_product(
+        name: impl Into<String>,
+        h1: &[Vec<usize>],
+        n1: usize,
+        h2: &[Vec<usize>],
+        n2: usize,
+    ) -> Result<Self, CodeError> {
+        let m1 = h1.len();
+        let m2 = h2.len();
+        let n_v = n1 * n2;
+        let n = n_v + m1 * m2;
+        let mut hx: Vec<Vec<usize>> = Vec::with_capacity(m1 * n2);
+        for (f1, h1_row) in h1.iter().enumerate() {
+            for v2 in 0..n2 {
+                let mut row = Vec::new();
+                for &v1 in h1_row {
+                    row.push(v1 * n2 + v2);
+                }
+                for (f2, col) in h2.iter().enumerate() {
+                    if col.contains(&v2) {
+                        row.push(n_v + f1 * m2 + f2);
+                    }
+                }
+                row.sort_unstable();
+                row.dedup();
+                hx.push(row);
+            }
+        }
+        let mut hz: Vec<Vec<usize>> = Vec::with_capacity(n1 * m2);
+        for v1 in 0..n1 {
+            for (f2, h2_row) in h2.iter().enumerate() {
+                let mut row = Vec::new();
+                for &v2 in h2_row {
+                    row.push(v1 * n2 + v2);
+                }
+                for (f1, col) in h1.iter().enumerate() {
+                    if col.contains(&v1) {
+                        row.push(n_v + f1 * m2 + f2);
+                    }
+                }
+                row.sort_unstable();
+                row.dedup();
+                hz.push(row);
+            }
+        }
+        Self::from_css_matrices(name, n, &hx, &hz)
+    }
+
     /// Repetition code of length `d`: `n = d`, `k = 1`, `Z_i Z_{i+1}`
     /// stabilizers. It protects against X errors only (quantum distance 1).
     pub fn repetition(d: usize) -> Result<Self, CodeError> {
@@ -579,6 +756,36 @@ impl StabilizerCode {
         let logical_z = vec![PauliString::parse("IZIZ")?, PauliString::parse("IIZZ")?];
         Self::from_css("four-two-two[[4,2,2]]", 4, &hx, &hz, logical_x, logical_z)
     }
+}
+
+fn row_bits(row: &[usize], n: usize) -> Vec<u64> {
+    let mut v = vec![0u64; crate::gf2::words_for(n)];
+    for &q in row {
+        if q < n {
+            crate::gf2::set_bit(&mut v, q);
+        }
+    }
+    v
+}
+
+fn rows_to_bits(rows: &[Vec<usize>], n: usize) -> Vec<Vec<u64>> {
+    rows.iter().map(|row| row_bits(row, n)).collect()
+}
+
+fn pauli_from_xz(x: &[u64], z: &[u64], n: usize) -> Result<PauliString, CodeError> {
+    let mut p = PauliString::identity(n);
+    for q in 0..n {
+        let (xb, zb) = (crate::gf2::bit(x, q), crate::gf2::bit(z, q));
+        if xb || zb {
+            let label = match (xb, zb) {
+                (true, false) => 'X',
+                (false, true) => 'Z',
+                _ => 'Y',
+            };
+            p.set_label(q, label)?;
+        }
+    }
+    Ok(p)
 }
 
 #[cfg(test)]
@@ -672,6 +879,62 @@ mod tests {
         let e = PauliString::parse("XIIIIII").unwrap();
         assert!(!code.has_trivial_syndrome(&e));
         assert!(!code.is_logical(&e));
+    }
+
+    fn cycle_matrix(n: usize) -> Vec<Vec<usize>> {
+        (0..n)
+            .map(|i| {
+                let mut row = vec![i, (i + 1) % n];
+                row.sort_unstable();
+                row
+            })
+            .collect()
+    }
+
+    #[test]
+    fn css_matrices_compute_logicals() {
+        let steane_rows = vec![vec![0usize, 2, 4, 6], vec![1, 2, 5, 6], vec![3, 4, 5, 6]];
+        let steane =
+            StabilizerCode::from_css_matrices("steane-auto", 7, &steane_rows, &steane_rows)
+                .unwrap();
+        assert_eq!(steane.k(), 1);
+        assert_eq!(steane.distance_up_to(3), Some(3));
+        steane.validate().unwrap();
+
+        let four = StabilizerCode::from_css_matrices(
+            "four",
+            4,
+            &[vec![0usize, 1, 2, 3]],
+            &[vec![0usize, 1, 2, 3]],
+        )
+        .unwrap();
+        assert_eq!(four.k(), 2);
+        assert_eq!(four.distance_up_to(2), Some(2));
+        four.validate().unwrap();
+
+        assert!(matches!(
+            StabilizerCode::from_css_matrices("bad", 2, &[vec![0]], &[vec![0]]),
+            Err(CodeError::CssStructure(_))
+        ));
+    }
+
+    #[test]
+    fn hypergraph_product_toric_and_small_codes() {
+        let cycle3 = cycle_matrix(3);
+        let toric =
+            StabilizerCode::hypergraph_product("toric[[18,2,3]]", &cycle3, 3, &cycle3, 3).unwrap();
+        assert_eq!(toric.n(), 18);
+        assert_eq!(toric.k(), 2);
+        assert!(toric.is_css());
+        assert_eq!(toric.distance_up_to(3), Some(3));
+        toric.validate().unwrap();
+
+        let h1 = vec![vec![0usize, 1, 2]];
+        let h2 = vec![vec![0usize, 1]];
+        let small = StabilizerCode::hypergraph_product("hgp-small", &h1, 3, &h2, 2).unwrap();
+        assert_eq!(small.n(), 7);
+        assert_eq!(small.k(), 2);
+        small.validate().unwrap();
     }
 
     #[test]

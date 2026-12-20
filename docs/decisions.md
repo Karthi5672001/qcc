@@ -346,3 +346,29 @@ rounds with measurement errors, and lossless serialization of
 `LogicalCircuit`s. Decoder statefulness (for streaming hardware decoders) can
 be expressed as interior mutability or a `&mut self` variant without changing
 the syndrome convention.
+
+## D15. qLDPC support is built from GF(2) linear algebra and hypergraph products
+
+**Decision.** `qcc-qec` computes logical operators for CSS codes directly
+from parity-check matrices (`StabilizerCode::from_css_matrices`): Z logicals
+are representatives of `ker(H_X) / rowspace(H_Z)`, X logicals of
+`ker(H_Z) / rowspace(H_X)`, paired by inverting the GF(2) symplectic pairing
+matrix. Stabilizer rows are reduced to an independent generating set (input
+matrices may have dependent rows). Hypergraph product codes
+(`StabilizerCode::hypergraph_product`) are built on this with
+`H_X = [H1 ⊗ I | I ⊗ H2ᵀ]`, `H_Z = [I ⊗ H2 | H1ᵀ ⊗ I]`. All GF(2) routines
+(RREF, kernel, span membership, coefficient solving, matrix inversion) are
+implemented in-crate over packed `u64` vectors.
+
+**Why.** This unlocks real qLDPC families (toric/surface codes, hypergraph
+products) without external dependencies and without hand-supplied logical
+operators. The toric code HGP is validated end-to-end: n = 18, k = 2, and
+distance 3 by brute-force search. Automatic logical computation also
+strengthens the existing `from_css` path.
+
+**Obligations.** Further M11+ work: sparse-decoder integration (union-find,
+BP+OSD) through the M10 `Decoder` trait, larger qLDPC families (lifted
+products, bicycle codes), neutral-atom movement (a new IR opcode with
+simulator/format updates), and distributed/module partitioning. Keep GF(2)
+routines exact (XOR-only) and validate new codes through `StabilizerCode::validate`
+plus distance checks on small instances.

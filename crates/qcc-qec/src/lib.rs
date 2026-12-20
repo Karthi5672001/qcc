@@ -19,6 +19,7 @@
 //! logical programs their own opcodes, guards, and validation.
 
 pub mod code;
+mod gf2;
 pub mod layout;
 pub mod logical;
 pub mod lower;
