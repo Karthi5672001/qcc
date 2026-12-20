@@ -1,0 +1,16 @@
+[package]
+name = "qcc-qec"
+description = "Logical QEC IR, stabilizer codes, and logical-to-physical lowering for qcc"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+qcc-core = { path = "../qcc-core" }
+
+[dev-dependencies]
+qcc-sim = { path = "../qcc-sim" }
+qcc-verify = { path = "../qcc-verify" }
+rand.workspace = true
+rand_chacha.workspace = true

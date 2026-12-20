@@ -158,6 +158,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "qcc-qec"
+version = "0.1.0"
+dependencies = [
+ "qcc-core",
+ "qcc-sim",
+ "qcc-verify",
+ "rand",
+ "rand_chacha",
+]
+
+[[package]]
 name = "qcc-sched"
 version = "0.1.0"
 dependencies = [

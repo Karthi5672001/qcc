@@ -235,3 +235,42 @@ buffered decoders plus both writers and the binary node tags; keep the
 decoder's canonical field-order requirement should be documented for any new
 top-level schema fields; avoid introducing paths that require multiple full
 circuit arenas or full-document serialization for 10M-gate workloads.
+
+## D12. Logical QEC programs are a first-class IR in `qcc-qec`, lowered explicitly
+
+**Decision.** QEC-level logical operations are real IR nodes in a dedicated
+`LogicalCircuit` arena (`qcc-qec`) rather than inlined QASM macros (fulfilling
+D4). Logical ops are code-independent and include prep/reset in Z and X bases,
+logical Clifford gates, Z/X/Y and multi-qubit Pauli product measurements,
+barriers, and nested `if ... endif` regions with a condition table. Codes are
+`StabilizerCode` definitions (Hermitian generators with exact phases,
+canonical logical X/Z, CSS detection, exact distance search) with built-ins
+`repetition[d]`, Steane `[[7,1,3]]`, Shor `[[9,1,3]]`, `[[4,2,2]]`, and a
+`from_css` constructor for arbitrary CSS codes. `QecLayout` assigns each
+logical qubit to a code block and each block to contiguous physical qubits
+(`n` data, `n-k` stabilizer ancillas, one measurement ancilla). `lower` emits a
+physical `Circuit`: CSS encoders reset data and measure the wrong-type
+stabilizers using RREF rows with unique pivots and conditional Pauli
+corrections; gates use the code's declared transversal implementations;
+measurements use one shared ancilla across all blocks involved. Non-Clifford
+gates (`T`, `Tdg`) are rejected until magic-state injection (M9), and prep/reset
+plus single-qubit transversal gates are restricted to `k = 1` codes (a block's
+encoder prepares all `k` logicals, which would destroy other logicals).
+
+**Why.** Keeping the physical 12-byte-node arena IR unchanged preserves its
+memory budget while giving logical programs their own opcodes, validation, and
+arena. Explicit lowering makes correctness testable end-to-end: tests build
+each code's encoded basis by projecting `|0...0>` onto the code space,
+simulate the logical program densely, lower, run the physical circuit on the
+statevector simulator, decode the logical subspace, and compare states and
+classical outcomes up to global phase. `T` gates staying explicit errors now
+leaves a clean seam for M9.
+
+**Obligations.** M9 must add magic-state injection and the `T`/`Tdg` lowering
+paths (with the same decode-and-compare tests). M10 owns the decoder interface:
+syndrome extraction is currently internal to lowering, and a first-class
+syndrome/detection-event op plus serialization of `LogicalCircuit`s should be
+added there. Surface-code/lattice-surgery layouts, non-CSS encoder synthesis,
+logical-gate corrections for `k > 1` blocks, and `S`/`Sdg` transversal support
+for codes where the naive implementation carries a logical Pauli correction
+are future extensions; `from_css` already accepts user-defined surface codes.
