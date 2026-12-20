@@ -372,3 +372,29 @@ products, bicycle codes), neutral-atom movement (a new IR opcode with
 simulator/format updates), and distributed/module partitioning. Keep GF(2)
 routines exact (XOR-only) and validate new codes through `StabilizerCode::validate`
 plus distance checks on small instances.
+
+## D16. Sparse graph decoding for CSS codes: one graph per error type, greedy nearest-defect matching
+
+**Decision.** `qcc-decode::graph` builds, for one error type of a CSS code, a
+graph whose nodes are the detecting stabilizers plus a boundary node and whose
+edges are data qubits connecting the checks that contain them (one endpoint
+means a boundary edge). `GreedyMatchingDecoder` repeatedly matches the
+lowest-index unmatched defect with the nearest unmatched defect or boundary by
+deterministic Dijkstra shortest path, toggling path qubits into the correction;
+it decodes X and Z parts independently and multiplies the corrections. The
+correction's syndrome equals the input syndrome by construction. Codes where a
+qubit touches more than two checks of one type (for example Steane) are
+rejected with `DecodeError::InvalidCode`, because matching requires a graph
+rather than a hypergraph.
+
+**Why.** This gives qLDPC codes a sparse reference decoder behind the M10
+`Decoder` trait without external dependencies, and it is exact for single
+faults (verified for every single-qubit X/Z error on the [[18,2,3]] toric
+code). Hyperedge handling and optimal matching are separate concerns.
+
+**Obligations.** Remaining M11+ work: hyperedge expansion (or union-find /
+belief-propagation+OSD decoders) to cover codes such as Steane and general
+qLDPC codes, weighted edges from a hardware error model, repeated-round
+detection-event decoding, neutral-atom movement (a new IR opcode with
+simulator/format support), and distributed/module partitioning. Keep the
+exact-syndrome invariant tested when adding decoders.

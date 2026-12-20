@@ -17,8 +17,10 @@
 //! state). Decoders return a correction with the same syndrome as the error;
 //! the residual error is therefore a logical operator or a stabilizer.
 
+pub mod graph;
 pub mod lookup;
 
+pub use graph::{DecoderGraph, ErrorType, GreedyMatchingDecoder, syndrome_for};
 pub use lookup::LookupDecoder;
 
 use qcc_qec::{PauliString, StabilizerCode};

@@ -1,0 +1,380 @@
+//! Graph-based decoding for CSS codes.
+//!
+//! For one error type (X errors are detected by Z stabilizers and vice versa),
+//! the decoder graph has one node per stabilizer of the detecting type, one
+//! boundary node, and one edge per data qubit connecting the checks that
+//! contain it (or the boundary when it is contained in exactly one check).
+//!
+//! [`GreedyMatchingDecoder`] repeatedly matches the lowest-index unmatched
+//! defect with its nearest unmatched defect or with the boundary (Dijkstra
+//! shortest path), toggling the qubits along each path into the correction.
+//! The correction therefore has exactly the requested syndrome by
+//! construction. It is not a maximum-likelihood decoder, but it is exact for
+//! single faults and a useful sparse reference for qLDPC codes.
+//!
+//! Codes in which a data qubit touches more than two checks of one type
+//! (for example the Steane code) are rejected: matching needs a graph, not a
+//! hypergraph.
+
+use crate::{DecodeError, Decoder, syndrome_of};
+use qcc_qec::{PauliString, StabilizerCode};
+use std::cmp::Reverse;
+use std::collections::BinaryHeap;
+
+/// Which error type a graph decodes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ErrorType {
+    /// X errors, detected by Z-type stabilizers; the correction is X-type.
+    X,
+    /// Z errors, detected by X-type stabilizers; the correction is Z-type.
+    Z,
+}
+
+fn pure(s: &PauliString, n: usize, x: bool) -> bool {
+    if x {
+        (0..n).any(|q| s.x(q)) && !(0..n).any(|q| s.z(q))
+    } else {
+        (0..n).any(|q| s.z(q)) && !(0..n).any(|q| s.x(q))
+    }
+}
+
+/// Decoder graph for one error type of a CSS code.
+#[derive(Clone, Debug)]
+pub struct DecoderGraph {
+    error_type: ErrorType,
+    num_data: usize,
+    num_checks: usize,
+    /// Full-syndrome index of check node `i`.
+    syndrome_index: Vec<usize>,
+    /// Adjacency: node -> (neighbour, data qubit). The boundary node is
+    /// `num_checks`.
+    adjacency: Vec<Vec<(u32, u32)>>,
+}
+
+impl DecoderGraph {
+    /// Build the graph for `error_type`.
+    pub fn from_css(code: &StabilizerCode, error_type: ErrorType) -> Result<Self, DecodeError> {
+        if !code.is_css() {
+            return Err(DecodeError::InvalidCode(
+                "graph decoding requires a CSS code".to_string(),
+            ));
+        }
+        let n = code.n();
+        let mut syndrome_index = Vec::new();
+        for (i, s) in code.stabilizers().iter().enumerate() {
+            let relevant = match error_type {
+                ErrorType::X => pure(s, n, false),
+                ErrorType::Z => pure(s, n, true),
+            };
+            if relevant {
+                syndrome_index.push(i);
+            }
+        }
+        let num_checks = syndrome_index.len();
+        let boundary = num_checks as u32;
+        let mut adjacency: Vec<Vec<(u32, u32)>> = vec![Vec::new(); num_checks + 1];
+        for qubit in 0..n {
+            let mut endpoints: Vec<u32> = Vec::new();
+            for (node, &sidx) in syndrome_index.iter().enumerate() {
+                if code.stabilizers()[sidx].x(qubit) || code.stabilizers()[sidx].z(qubit) {
+                    endpoints.push(node as u32);
+                }
+            }
+            match endpoints.len() {
+                0 => {}
+                1 => {
+                    adjacency[endpoints[0] as usize].push((boundary, qubit as u32));
+                    adjacency[boundary as usize].push((endpoints[0], qubit as u32));
+                }
+                2 => {
+                    let (a, b) = (endpoints[0] as usize, endpoints[1] as usize);
+                    adjacency[a].push((b as u32, qubit as u32));
+                    adjacency[b].push((a as u32, qubit as u32));
+                }
+                _ => {
+                    return Err(DecodeError::InvalidCode(format!(
+                        "qubit {qubit} touches {} checks of one type; matching needs a graph",
+                        endpoints.len()
+                    )));
+                }
+            }
+        }
+        Ok(Self {
+            error_type,
+            num_data: n,
+            num_checks,
+            syndrome_index,
+            adjacency,
+        })
+    }
+
+    /// The error type this graph decodes.
+    pub fn error_type(&self) -> ErrorType {
+        self.error_type
+    }
+
+    /// Number of check nodes (excluding the boundary).
+    pub fn num_checks(&self) -> usize {
+        self.num_checks
+    }
+
+    /// Number of edges (data qubits that touch at least one check).
+    pub fn num_edges(&self) -> usize {
+        self.adjacency.iter().map(Vec::len).sum::<usize>() / 2
+    }
+
+    /// Shortest path (as data qubits) from `start` to the nearest unmatched
+    /// defect or to the boundary. Returns `(target, qubits)`; `target` is
+    /// `None` for a boundary match.
+    fn shortest_path(
+        &self,
+        start: usize,
+        is_target: &dyn Fn(usize) -> bool,
+    ) -> Option<(Option<usize>, Vec<u32>)> {
+        let num_nodes = self.num_checks + 1;
+        let boundary = self.num_checks;
+        let mut dist = vec![u64::MAX; num_nodes];
+        let mut prev: Vec<Option<(usize, u32)>> = vec![None; num_nodes];
+        let mut heap = BinaryHeap::new();
+        dist[start] = 0;
+        heap.push(Reverse((0u64, start)));
+        while let Some(Reverse((d, node))) = heap.pop() {
+            if d > dist[node] {
+                continue;
+            }
+            if node != start && is_target(node) {
+                // Reconstruct.
+                let mut qubits = Vec::new();
+                let mut cur = node;
+                while cur != start {
+                    let (p, q) = prev[cur].expect("path node has a predecessor");
+                    qubits.push(q);
+                    cur = p;
+                }
+                qubits.reverse();
+                return Some((if node == boundary { None } else { Some(node) }, qubits));
+            }
+            for &(next, qubit) in &self.adjacency[node] {
+                let nd = d + 1;
+                if nd < dist[next as usize] {
+                    dist[next as usize] = nd;
+                    prev[next as usize] = Some((node, qubit));
+                    heap.push(Reverse((nd, next as usize)));
+                }
+            }
+        }
+        None
+    }
+
+    /// Decode one error type from a full stabilizer syndrome.
+    fn decode_type(&self, syndrome: &[bool]) -> Result<PauliString, DecodeError> {
+        let boundary = self.num_checks;
+        let mut defect = vec![false; self.num_checks];
+        for (node, &sidx) in self.syndrome_index.iter().enumerate() {
+            defect[node] = *syndrome.get(sidx).unwrap_or(&false);
+        }
+        let mut matched = vec![false; self.num_checks];
+        let mut toggled = vec![false; self.num_data];
+        for start in 0..self.num_checks {
+            if !defect[start] || matched[start] {
+                continue;
+            }
+            let is_target = |node: usize| -> bool {
+                if node == boundary {
+                    true
+                } else {
+                    defect[node] && !matched[node]
+                }
+            };
+            let (target, qubits) = self.shortest_path(start, &is_target).ok_or_else(|| {
+                DecodeError::InvalidCode(
+                    "defect is not connected to another defect or the boundary".to_string(),
+                )
+            })?;
+            for q in qubits {
+                toggled[q as usize] ^= true;
+            }
+            matched[start] = true;
+            if let Some(t) = target {
+                matched[t] = true;
+            }
+        }
+        let mut correction = PauliString::identity(self.num_data);
+        for (q, &on) in toggled.iter().enumerate() {
+            if on {
+                correction
+                    .set_label(
+                        q,
+                        match self.error_type {
+                            ErrorType::X => 'X',
+                            ErrorType::Z => 'Z',
+                        },
+                    )
+                    .expect("qubit index is valid");
+            }
+        }
+        Ok(correction)
+    }
+}
+
+/// Greedy nearest-neighbour matching decoder over a CSS code's syndrome graph.
+#[derive(Clone, Debug)]
+pub struct GreedyMatchingDecoder {
+    code: StabilizerCode,
+    x_graph: DecoderGraph,
+    z_graph: DecoderGraph,
+}
+
+impl GreedyMatchingDecoder {
+    /// Build a decoder for `code` (must be CSS and graph-like for both types).
+    pub fn new(code: &StabilizerCode) -> Result<Self, DecodeError> {
+        code.validate()
+            .map_err(|e| DecodeError::InvalidCode(e.to_string()))?;
+        let x_graph = DecoderGraph::from_css(code, ErrorType::X)?;
+        let z_graph = DecoderGraph::from_css(code, ErrorType::Z)?;
+        Ok(Self {
+            code: code.clone(),
+            x_graph,
+            z_graph,
+        })
+    }
+
+    /// The X-error graph.
+    pub fn x_graph(&self) -> &DecoderGraph {
+        &self.x_graph
+    }
+
+    /// The Z-error graph.
+    pub fn z_graph(&self) -> &DecoderGraph {
+        &self.z_graph
+    }
+}
+
+impl Decoder for GreedyMatchingDecoder {
+    fn syndrome_len(&self) -> usize {
+        self.code.stabilizers().len()
+    }
+
+    fn decode(&self, syndrome: &[bool]) -> Result<PauliString, DecodeError> {
+        if syndrome.len() != self.syndrome_len() {
+            return Err(DecodeError::SyndromeLength {
+                expected: self.syndrome_len(),
+                got: syndrome.len(),
+            });
+        }
+        let cx = self.x_graph.decode_type(syndrome)?;
+        let cz = self.z_graph.decode_type(syndrome)?;
+        cx.mul(&cz)
+            .map_err(|e| DecodeError::InvalidCode(e.to_string()))
+    }
+}
+
+/// Convenience: syndrome of a Pauli error restricted to the checks of one type.
+pub fn syndrome_for(
+    code: &StabilizerCode,
+    error: &PauliString,
+    error_type: ErrorType,
+) -> Vec<bool> {
+    let full = syndrome_of(code, error);
+    let n = code.n();
+    code.stabilizers()
+        .iter()
+        .zip(full)
+        .map(|(s, bit)| {
+            let relevant = match error_type {
+                ErrorType::X => pure(s, n, false),
+                ErrorType::Z => pure(s, n, true),
+            };
+            relevant && bit
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use qcc_qec::StabilizerCode;
+
+    #[test]
+    fn repetition_code_graph_decodes_single_errors() {
+        let code = StabilizerCode::repetition(3).unwrap();
+        let decoder = GreedyMatchingDecoder::new(&code).unwrap();
+        assert_eq!(decoder.syndrome_len(), 2);
+        assert_eq!(decoder.x_graph().num_checks(), 2);
+        assert_eq!(decoder.x_graph().num_edges(), 3);
+        // X on qubit 1 flips both Z checks.
+        let mut err = PauliString::identity(3);
+        err.set_label(1, 'X').unwrap();
+        let syn = syndrome_of(&code, &err);
+        let corr = decoder.decode(&syn).unwrap();
+        assert_eq!(syndrome_of(&code, &corr), syn);
+        let residual = corr.mul(&err).unwrap();
+        assert!(code.in_stabilizer_group(&residual));
+        // X on qubit 0 flips only the first check; the graph routes it to the
+        // boundary.
+        let mut err = PauliString::identity(3);
+        err.set_label(0, 'X').unwrap();
+        let syn = syndrome_of(&code, &err);
+        let corr = decoder.decode(&syn).unwrap();
+        assert_eq!(syndrome_of(&code, &corr), syn);
+        assert!(code.in_stabilizer_group(&corr.mul(&err).unwrap()));
+    }
+
+    #[test]
+    fn all_single_errors_are_corrected_on_toric_code() {
+        let cycle3 = vec![vec![0usize, 1], vec![1, 2], vec![2, 0]];
+        let code = StabilizerCode::hypergraph_product("toric", &cycle3, 3, &cycle3, 3).unwrap();
+        let decoder = GreedyMatchingDecoder::new(&code).unwrap();
+        for q in 0..code.n() {
+            for label in ['X', 'Z'] {
+                let mut err = PauliString::identity(code.n());
+                err.set_label(q, label).unwrap();
+                let syn = syndrome_of(&code, &err);
+                let corr = decoder.decode(&syn).unwrap();
+                assert_eq!(syndrome_of(&code, &corr), syn, "q{q} {label}");
+                let residual = corr.mul(&err).unwrap();
+                assert!(
+                    code.in_stabilizer_group(&residual),
+                    "q{q} {label}: not corrected"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn rejects_hyperedges_and_non_css_codes() {
+        let steane = StabilizerCode::steane().unwrap();
+        assert!(matches!(
+            GreedyMatchingDecoder::new(&steane),
+            Err(DecodeError::InvalidCode(_))
+        ));
+        let five = StabilizerCode::new(
+            "five",
+            5,
+            1,
+            ["XZZXI", "IXZZX", "XIXZZ", "ZXIXZ"]
+                .iter()
+                .map(|s| PauliString::parse(s).unwrap())
+                .collect(),
+            vec![PauliString::parse("XXXXX").unwrap()],
+            vec![PauliString::parse("ZZZZZ").unwrap()],
+        )
+        .unwrap();
+        assert!(matches!(
+            GreedyMatchingDecoder::new(&five),
+            Err(DecodeError::InvalidCode(_))
+        ));
+    }
+
+    #[test]
+    fn syndrome_length_is_checked() {
+        let code = StabilizerCode::repetition(3).unwrap();
+        let decoder = GreedyMatchingDecoder::new(&code).unwrap();
+        assert!(matches!(
+            decoder.decode(&[true]),
+            Err(DecodeError::SyndromeLength { .. })
+        ));
+        let err = PauliString::parse("ZII").unwrap();
+        assert_eq!(syndrome_for(&code, &err, ErrorType::Z), vec![false; 2]);
+    }
+}
