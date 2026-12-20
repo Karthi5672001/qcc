@@ -21,6 +21,7 @@
 
 pub mod certificate;
 pub mod exact;
+pub mod harness;
 
 pub use certificate::{
     CERT_SIZE, CERT_VERSION, Certificate, CertificateError, KNOWN_FLAGS, LEVEL_CLASS, LEVEL_DUAL,
@@ -31,4 +32,8 @@ pub use certificate::{
 pub use exact::{
     CertifiedDecoder, ExactSummary, MAX_EXACT_QUBITS, PauliChannel, exact_class_weights,
     logical_class,
+};
+pub use harness::{
+    CoverageReport, FaultClass, FaultSweep, IntervalCertificate, coverage_experiment,
+    record_fault_sweep, sampled_interval_certificate,
 };

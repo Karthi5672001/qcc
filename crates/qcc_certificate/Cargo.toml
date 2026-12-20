@@ -10,3 +10,7 @@ rust-version.workspace = true
 qcc-core = { path = "../qcc-core" }
 qcc-decode = { path = "../qcc-decode" }
 qcc-qec = { path = "../qcc-qec" }
+rand.workspace = true
+
+[dev-dependencies]
+rand_chacha.workspace = true

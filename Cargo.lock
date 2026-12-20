@@ -106,6 +106,8 @@ dependencies = [
  "qcc-core",
  "qcc-decode",
  "qcc-qec",
+ "rand",
+ "rand_chacha",
 ]
 
 [[package]]
