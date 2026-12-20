@@ -181,3 +181,36 @@ fn full_width_condition_value_round_trips() {
     let binary = to_binary(&c).unwrap();
     assert_eq!(from_binary(&binary).unwrap(), c);
 }
+
+#[test]
+fn streaming_writers_and_readers_match_buffered_apis() {
+    use qcc_format::{from_binary_reader, from_json_reader, write_binary, write_json};
+    use std::io::Cursor;
+    let c = sample_circuit();
+    for (pretty, buffered) in [
+        (false, to_json(&c).unwrap()),
+        (true, to_json_pretty(&c).unwrap()),
+    ] {
+        let mut out = Vec::new();
+        write_json(&c, &mut out, pretty).unwrap();
+        assert_eq!(String::from_utf8(out).unwrap(), buffered);
+        let decoded = from_json_reader(Cursor::new(buffered.as_bytes())).unwrap();
+        assert_eq!(decoded, c);
+    }
+    let expected = to_binary(&c).unwrap();
+    let mut out = Vec::new();
+    write_binary(&c, &mut out).unwrap();
+    assert_eq!(out, expected);
+    let decoded = from_binary_reader(Cursor::new(out.as_slice())).unwrap();
+    assert_eq!(decoded, c);
+
+    // Streaming decoder errors.
+    assert!(matches!(
+        from_json_reader(Cursor::new(b"{\"format\":\"qcc.circuit\",\"version\":1,\"num_qubits\":1,\"num_clbits\":0,\"nodes\":[{\"op\":\"endif\"}")),
+        Err(FormatError::Json(_))
+    ));
+    assert!(matches!(
+        from_json_reader(Cursor::new(b"{\"format\":\"qcc.circuit\",\"version\":1,\"num_qubits\":1,\"num_clbits\":0,\"nodes\":[]} x")),
+        Err(FormatError::Json(_))
+    ));
+}

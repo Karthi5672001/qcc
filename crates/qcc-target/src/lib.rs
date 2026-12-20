@@ -31,7 +31,7 @@ pub mod target;
 pub mod topology;
 
 pub use layout::{Layout, LayoutStrategy, choose_layout};
-pub use restore::{RestoreResult, restore_layout, restore_routed};
+pub use restore::{RestoreResult, restore_layout, restore_layout_owned, restore_routed};
 pub use route::route;
 pub use target::{Target, TargetViolation};
 pub use topology::{CouplingError, CouplingMap};

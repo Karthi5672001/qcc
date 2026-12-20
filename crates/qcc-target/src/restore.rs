@@ -75,6 +75,16 @@ pub fn restore_layout(
     current_layout: &Layout,
     target_layout: &Layout,
 ) -> Result<RestoreResult, MapError> {
+    restore_layout_owned(circuit.clone(), coupling, current_layout, target_layout)
+}
+
+/// Like [`restore_layout`], but consumes `circuit` instead of cloning it.
+pub fn restore_layout_owned(
+    mut circuit: Circuit,
+    coupling: &CouplingMap,
+    current_layout: &Layout,
+    target_layout: &Layout,
+) -> Result<RestoreResult, MapError> {
     if circuit.num_qubits() != coupling.num_qubits() {
         return Err(MapError::PhysicalCountMismatch {
             layout: circuit.num_qubits(),
@@ -97,7 +107,7 @@ pub fn restore_layout(
     }
     if current_layout == target_layout {
         return Ok(RestoreResult {
-            circuit: circuit.clone(),
+            circuit,
             layout: target_layout.clone(),
             swaps_inserted: 0,
         });
@@ -185,7 +195,6 @@ pub fn restore_layout(
         }
     }
 
-    let mut out = circuit.clone();
     let mut swaps = 0usize;
     // Fix vertices from leaves toward each tree root.
     for &v in order.iter().rev() {
@@ -210,15 +219,15 @@ pub fn restore_layout(
             current_tokens[b] = ta;
             locate[tb as usize] = a as u32;
             locate[ta as usize] = b as u32;
-            out.add_gate(GateKind::Swap, &[a as u32, b as u32], &[]);
+            circuit.add_gate(GateKind::Swap, &[a as u32, b as u32], &[]);
             swaps += 1;
         }
         debug_assert_eq!(current_tokens[v as usize], desired);
     }
     debug_assert_eq!(current_tokens, target_tokens);
-    debug_assert_eq!(out.validate(), Ok(()));
+    debug_assert_eq!(circuit.validate(), Ok(()));
     Ok(RestoreResult {
-        circuit: out,
+        circuit,
         layout: target_layout.clone(),
         swaps_inserted: swaps,
     })

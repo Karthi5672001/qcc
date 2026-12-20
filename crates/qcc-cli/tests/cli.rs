@@ -455,3 +455,30 @@ fn error_paths_report_actionable_messages() {
     assert!(!out.status.success());
     assert!(stderr_str(&out).contains("unknown output format"));
 }
+
+#[test]
+fn failed_output_never_clobbers_existing_file_or_partially_writes_stdout() {
+    let json = r#"{"format":"qcc.circuit","version":1,"num_qubits":1,"num_clbits":1,"nodes":[{"op":"if","offset":0,"width":1,"value":1},{"op":"gate","kind":"x","qubits":[0],"params":[]},{"op":"gate","kind":"x","qubits":[0],"params":[]},{"op":"endif"}]}"#;
+    let input = temp_file("atomic-input.json", json.as_bytes());
+    let out_path = temp_path("atomic-out.qasm");
+    fs::write(&out_path, b"keep-me").unwrap();
+
+    let out = qcc(&[
+        "compile",
+        input.str(),
+        "--format",
+        "qasm",
+        "-o",
+        out_path.to_str().unwrap(),
+    ]);
+    assert!(!out.status.success());
+    assert_eq!(fs::read(&out_path).unwrap(), b"keep-me");
+    let _ = fs::remove_file(&out_path);
+
+    let out = qcc(&["compile", input.str(), "--format", "qasm"]);
+    assert!(!out.status.success());
+    assert!(
+        out.stdout.is_empty(),
+        "failed QASM encode must not emit partial stdout"
+    );
+}

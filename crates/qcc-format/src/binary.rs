@@ -19,6 +19,7 @@
 
 use crate::FormatError;
 use qcc_core::{Circuit, Condition, GateKind};
+use std::io::{BufReader, Read, Write};
 
 /// Binary format magic bytes.
 pub const MAGIC: [u8; 4] = *b"QCCB";
@@ -32,68 +33,80 @@ const TAG_BARRIER: u8 = 0x04;
 const TAG_IF: u8 = 0x05;
 const TAG_ENDIF: u8 = 0x06;
 
-fn put_u16(out: &mut Vec<u8>, value: u16) {
-    out.extend_from_slice(&value.to_le_bytes());
+fn io_error(e: std::io::Error) -> FormatError {
+    FormatError::Io(e.to_string())
 }
 
-fn put_u32(out: &mut Vec<u8>, value: u32) {
-    out.extend_from_slice(&value.to_le_bytes());
+fn write_all<W: Write>(w: &mut W, bytes: &[u8]) -> Result<(), FormatError> {
+    w.write_all(bytes).map_err(io_error)
 }
 
-fn put_u64(out: &mut Vec<u8>, value: u64) {
-    out.extend_from_slice(&value.to_le_bytes());
+fn put_u16<W: Write>(w: &mut W, value: u16) -> Result<(), FormatError> {
+    write_all(w, &value.to_le_bytes())
 }
 
-fn put_f64(out: &mut Vec<u8>, value: f64) {
-    out.extend_from_slice(&value.to_bits().to_le_bytes());
+fn put_u32<W: Write>(w: &mut W, value: u32) -> Result<(), FormatError> {
+    write_all(w, &value.to_le_bytes())
 }
 
-/// Encode `circuit` in the compact lossless binary format.
-pub fn to_binary(circuit: &Circuit) -> Result<Vec<u8>, FormatError> {
+fn put_u64<W: Write>(w: &mut W, value: u64) -> Result<(), FormatError> {
+    write_all(w, &value.to_le_bytes())
+}
+
+fn put_f64<W: Write>(w: &mut W, value: f64) -> Result<(), FormatError> {
+    write_all(w, &value.to_bits().to_le_bytes())
+}
+
+/// Stream `circuit` in the compact lossless binary format.
+///
+/// The caller controls buffering (e.g. wrap a file or stdout in a
+/// `BufWriter`).
+pub fn write_binary<W: Write>(circuit: &Circuit, w: &mut W) -> Result<(), FormatError> {
     let len = circuit.len();
     if len > u32::MAX as usize {
         return Err(FormatError::Schema(
             "circuit has too many nodes".to_string(),
         ));
     }
-    let mut out = Vec::new();
-    out.extend_from_slice(&MAGIC);
-    put_u32(&mut out, VERSION);
-    put_u32(&mut out, circuit.num_qubits());
-    put_u32(&mut out, circuit.num_clbits());
-    put_u32(&mut out, len as u32);
+    write_all(w, &MAGIC)?;
+    put_u32(w, VERSION)?;
+    put_u32(w, circuit.num_qubits())?;
+    put_u32(w, circuit.num_clbits())?;
+    put_u32(w, len as u32)?;
 
     for node in circuit.iter() {
         if let Some(kind) = node.op.as_gate() {
-            out.push(TAG_GATE);
-            put_u16(&mut out, kind as u16);
+            write_all(w, &[TAG_GATE])?;
+            put_u16(w, kind as u16)?;
             for &q in node.qubits {
-                put_u32(&mut out, q);
+                put_u32(w, q)?;
             }
             for &p in node.params {
-                put_f64(&mut out, p);
+                put_f64(w, p)?;
             }
         } else if node.is_measure() {
-            out.push(TAG_MEASURE);
-            put_u32(&mut out, node.qubits[0]);
-            put_u32(&mut out, node.clbits[0]);
+            write_all(w, &[TAG_MEASURE])?;
+            put_u32(w, node.qubits[0])?;
+            put_u32(w, node.clbits[0])?;
         } else if node.is_reset() {
-            out.push(TAG_RESET);
-            put_u32(&mut out, node.qubits[0]);
+            write_all(w, &[TAG_RESET])?;
+            put_u32(w, node.qubits[0])?;
         } else if node.is_barrier() {
-            out.push(TAG_BARRIER);
-            put_u32(&mut out, node.qubits.len() as u32);
+            write_all(w, &[TAG_BARRIER])?;
+            let arity = u32::try_from(node.qubits.len())
+                .map_err(|_| FormatError::Schema("barrier has too many qubits".to_string()))?;
+            put_u32(w, arity)?;
             for &q in node.qubits {
-                put_u32(&mut out, q);
+                put_u32(w, q)?;
             }
         } else if node.is_if() {
             let cond = node.condition.expect("IF node must carry a condition");
-            out.push(TAG_IF);
-            put_u32(&mut out, cond.offset);
-            put_u32(&mut out, cond.width);
-            put_u64(&mut out, cond.value);
+            write_all(w, &[TAG_IF])?;
+            put_u32(w, cond.offset)?;
+            put_u32(w, cond.width)?;
+            put_u64(w, cond.value)?;
         } else if node.is_end_if() {
-            out.push(TAG_ENDIF);
+            write_all(w, &[TAG_ENDIF])?;
         } else {
             return Err(FormatError::Schema(format!(
                 "unknown opcode at node {}",
@@ -101,63 +114,83 @@ pub fn to_binary(circuit: &Circuit) -> Result<Vec<u8>, FormatError> {
             )));
         }
     }
+    Ok(())
+}
+
+/// Encode `circuit` in the compact lossless binary format into a new buffer.
+pub fn to_binary(circuit: &Circuit) -> Result<Vec<u8>, FormatError> {
+    let mut out = Vec::new();
+    write_binary(circuit, &mut out)?;
     Ok(out)
 }
 
-struct Cursor<'a> {
-    bytes: &'a [u8],
-    pos: usize,
+struct Cursor<R: Read> {
+    inner: BufReader<R>,
 }
 
-impl<'a> Cursor<'a> {
-    fn new(bytes: &'a [u8]) -> Self {
-        Self { bytes, pos: 0 }
-    }
-
-    fn remaining(&self) -> usize {
-        self.bytes.len() - self.pos
-    }
-
-    fn take(&mut self, n: usize) -> Result<&'a [u8], FormatError> {
-        let end = self.pos.checked_add(n).ok_or(FormatError::Truncated)?;
-        if end > self.bytes.len() {
-            return Err(FormatError::Truncated);
+impl<R: Read> Cursor<R> {
+    fn new(reader: R) -> Self {
+        Self {
+            inner: BufReader::with_capacity(64 * 1024, reader),
         }
-        let slice = &self.bytes[self.pos..end];
-        self.pos = end;
-        Ok(slice)
+    }
+
+    fn read_exact(&mut self, buf: &mut [u8]) -> Result<(), FormatError> {
+        self.inner.read_exact(buf).map_err(|e| {
+            if e.kind() == std::io::ErrorKind::UnexpectedEof {
+                FormatError::Truncated
+            } else {
+                FormatError::Io(e.to_string())
+            }
+        })
     }
 
     fn read_u8(&mut self) -> Result<u8, FormatError> {
-        Ok(self.take(1)?[0])
+        let mut b = [0u8; 1];
+        self.read_exact(&mut b)?;
+        Ok(b[0])
     }
 
     fn read_u16(&mut self) -> Result<u16, FormatError> {
-        let bytes = self.take(2)?;
-        Ok(u16::from_le_bytes([bytes[0], bytes[1]]))
+        let mut b = [0u8; 2];
+        self.read_exact(&mut b)?;
+        Ok(u16::from_le_bytes(b))
     }
 
     fn read_u32(&mut self) -> Result<u32, FormatError> {
-        let bytes = self.take(4)?;
-        Ok(u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
+        let mut b = [0u8; 4];
+        self.read_exact(&mut b)?;
+        Ok(u32::from_le_bytes(b))
     }
 
     fn read_u64(&mut self) -> Result<u64, FormatError> {
-        let bytes = self.take(8)?;
-        Ok(u64::from_le_bytes([
-            bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
-        ]))
+        let mut b = [0u8; 8];
+        self.read_exact(&mut b)?;
+        Ok(u64::from_le_bytes(b))
     }
 
     fn read_f64(&mut self) -> Result<f64, FormatError> {
         Ok(f64::from_bits(self.read_u64()?))
     }
+
+    fn has_trailing(&mut self) -> Result<bool, FormatError> {
+        let mut b = [0u8; 1];
+        loop {
+            match self.inner.read(&mut b) {
+                Ok(0) => return Ok(false),
+                Ok(_) => return Ok(true),
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(FormatError::Io(e.to_string())),
+            }
+        }
+    }
 }
 
-/// Decode a circuit from the compact lossless binary format.
-pub fn from_binary(bytes: &[u8]) -> Result<Circuit, FormatError> {
-    let mut cur = Cursor::new(bytes);
-    let magic = cur.take(4).map_err(|_| FormatError::Truncated)?;
+/// Stream-decode a circuit from the compact lossless binary format.
+pub fn from_binary_reader<R: Read>(reader: R) -> Result<Circuit, FormatError> {
+    let mut cur = Cursor::new(reader);
+    let mut magic = [0u8; 4];
+    cur.read_exact(&mut magic)?;
     if magic != MAGIC {
         return Err(FormatError::InvalidMagic);
     }
@@ -201,13 +234,12 @@ pub fn from_binary(bytes: &[u8]) -> Result<Circuit, FormatError> {
                 circuit.try_add_reset(qubit)?;
             }
             TAG_BARRIER => {
-                let arity = cur.read_u32()? as usize;
-                // Avoid a giant allocation on a corrupt length before the
-                // truncated-input check below.
-                if arity > cur.remaining() / 4 {
-                    return Err(FormatError::Truncated);
+                let arity = cur.read_u32()?;
+                // Reject invalid huge arities before allocating.
+                if arity as usize > qcc_core::MAX_BARRIER_QUBITS {
+                    return Err(FormatError::Circuit(qcc_core::CircuitError::TooLarge));
                 }
-                let mut qubits = Vec::with_capacity(arity);
+                let mut qubits = Vec::with_capacity(arity as usize);
                 for _ in 0..arity {
                     qubits.push(cur.read_u32()?);
                 }
@@ -231,11 +263,16 @@ pub fn from_binary(bytes: &[u8]) -> Result<Circuit, FormatError> {
             }
         }
     }
-    if cur.remaining() != 0 {
+    if cur.has_trailing()? {
         return Err(FormatError::TrailingBytes);
     }
     circuit.validate()?;
     Ok(circuit)
+}
+
+/// Decode a circuit from a complete binary byte slice.
+pub fn from_binary(bytes: &[u8]) -> Result<Circuit, FormatError> {
+    from_binary_reader(bytes)
 }
 
 #[cfg(test)]

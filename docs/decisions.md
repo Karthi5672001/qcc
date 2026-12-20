@@ -201,3 +201,37 @@ and a binary node tag with a version bump if the header layout changes; old
 version errors must stay explicit. M7 should add scale benchmarks for JSON and
 binary encode/decode (and streaming if needed for 10M-gate outputs), and future
 CLI flags/subcommands should preserve deterministic output.
+
+## D11. M7 scale hardening: streaming lossless I/O, atomic CLI output, fewer live arenas
+
+**Decision.** Large-circuit paths avoid buffering complete serialized outputs
+or full JSON value trees. `qcc-format` exposes streaming writers/readers:
+`write_json`/`write_binary` write directly to any `Write`, and
+`from_json_reader`/`from_binary_reader` decode directly from `Read` with a
+64 KiB buffer (the streaming JSON decoder requires header fields before
+`nodes`, which is the canonical order emitted by `write_json`; `from_json`
+remains the arbitrary-order in-memory decoder). The CLI writes output through
+a `BufWriter`, and file outputs go to a uniquely named temp file in the target
+directory that is renamed into place only on success, so backend errors never
+leave partial output or clobber an existing file. `stdout` QASM output is
+preflighted to keep stdout clean on unrepresentable guarded regions.
+
+The CLI target pipeline drops the logical input arena immediately after
+routing, restores layouts in place with `qcc-target`'s
+`restore_layout_owned`, and drops the physical arena after native lowering
+before target validation/output. No format or CLI behavior changes were
+required in the JSON/binary schemas (`qcc.circuit` v1, `QCCB` v1).
+
+**Why.** Before M7, 10M-node JSON output peaked around 3.8 GB RSS because the
+CLI built the whole JSON string in memory while also holding intermediate
+circuits. Streaming reduced the same workload to ~861 MiB RSS. End-to-end
+10M-node compilations (parse → optimize → schedule → binary, and parse →
+target layout/routing/native lowering → binary/JSON) now run in 4.5–6.6 s with
+808–921 MiB peak RSS, comfortably inside the 2 GB / 5 min budget.
+
+**Obligations.** Any new IR operation (M8+) must be added to both streaming and
+buffered decoders plus both writers and the binary node tags; keep the
+`format_scale` and M7 end-to-end measurements current. The streaming JSON
+decoder's canonical field-order requirement should be documented for any new
+top-level schema fields; avoid introducing paths that require multiple full
+circuit arenas or full-document serialization for 10M-gate workloads.

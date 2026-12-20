@@ -19,8 +19,8 @@
 pub mod binary;
 pub mod json;
 
-pub use binary::{from_binary, to_binary};
-pub use json::{from_json, to_json, to_json_pretty};
+pub use binary::{from_binary, from_binary_reader, to_binary, write_binary};
+pub use json::{from_json, from_json_reader, to_json, to_json_pretty, write_json};
 
 use qcc_core::CircuitError;
 use std::fmt;
@@ -48,6 +48,8 @@ pub enum FormatError {
     UnknownGateKind(u16),
     /// JSON input names an unknown gate.
     UnknownGateName(String),
+    /// An I/O error occurred while reading or writing a stream.
+    Io(String),
     /// A circuit operation was rejected by the IR builder or validation.
     Circuit(CircuitError),
 }
@@ -71,6 +73,7 @@ impl fmt::Display for FormatError {
                 write!(f, "unknown binary gate kind {kind}")
             }
             FormatError::UnknownGateName(name) => write!(f, "unknown gate name `{name}`"),
+            FormatError::Io(msg) => write!(f, "I/O error: {msg}"),
             FormatError::Circuit(e) => write!(f, "invalid circuit: {e}"),
         }
     }

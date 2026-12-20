@@ -8,3 +8,7 @@ rust-version.workspace = true
 
 [dependencies]
 qcc-core = { path = "../qcc-core" }
+
+[[bench]]
+name = "format_scale"
+harness = false

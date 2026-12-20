@@ -6,14 +6,15 @@
 //! JSON/binary output.
 
 use qcc_core::{Circuit, NodeId};
-use qcc_format::{from_binary, from_json, to_binary, to_json, to_json_pretty};
+use qcc_format::{from_binary_reader, from_json_reader, write_binary, write_json};
 use qcc_parse::{parse_file, parse_str};
 use qcc_sched::{TimingModel, schedule};
 use qcc_synth::{NativeBasis, lower_to_basis};
-use qcc_target::{CouplingMap, LayoutStrategy, Target, choose_layout, restore_layout, route};
-use std::fs;
-use std::io::{Read, Write};
+use qcc_target::{CouplingMap, LayoutStrategy, Target, choose_layout, restore_layout_owned, route};
+use std::fs::{self, File};
+use std::io::{BufWriter, Read, Write};
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 const USAGE: &str = "\
 qcc — self-built quantum compiler
@@ -502,12 +503,10 @@ fn parse_input_bytes(bytes: &[u8], format: InputFormat, label: &str) -> Result<C
             parse_str(text).map_err(|e| format!("QASM parse error in {label}: {e}"))
         }
         InputFormat::Json => {
-            let text = std::str::from_utf8(bytes)
-                .map_err(|e| format!("JSON input {label} is not valid UTF-8: {e}"))?;
-            from_json(text).map_err(|e| format!("JSON input error in {label}: {e}"))
+            from_json_reader(bytes).map_err(|e| format!("JSON input error in {label}: {e}"))
         }
         InputFormat::Binary => {
-            from_binary(bytes).map_err(|e| format!("binary input error in {label}: {e}"))
+            from_binary_reader(bytes).map_err(|e| format!("binary input error in {label}: {e}"))
         }
         InputFormat::Auto => unreachable!("auto format is resolved above"),
     }
@@ -536,13 +535,12 @@ fn read_input(path: &str, format: InputFormat) -> Result<Circuit, String> {
             parse_file(path).map_err(|e| format!("QASM parse error in `{path}`: {e}"))
         }
         InputFormat::Json => {
-            let text =
-                fs::read_to_string(path).map_err(|e| format!("could not read `{path}`: {e}"))?;
-            from_json(&text).map_err(|e| format!("JSON input error in `{path}`: {e}"))
+            let file = File::open(path).map_err(|e| format!("could not open `{path}`: {e}"))?;
+            from_json_reader(file).map_err(|e| format!("JSON input error in `{path}`: {e}"))
         }
         InputFormat::Binary => {
-            let bytes = fs::read(path).map_err(|e| format!("could not read `{path}`: {e}"))?;
-            from_binary(&bytes).map_err(|e| format!("binary input error in `{path}`: {e}"))
+            let file = File::open(path).map_err(|e| format!("could not open `{path}`: {e}"))?;
+            from_binary_reader(file).map_err(|e| format!("binary input error in `{path}`: {e}"))
         }
         InputFormat::Auto => unreachable!("auto format is resolved above"),
     }
@@ -567,42 +565,88 @@ fn infer_output_format(output: Option<&str>) -> OutputFormat {
     }
 }
 
-fn encode_output(circuit: &Circuit, format: OutputFormat) -> Result<Vec<u8>, String> {
+fn write_circuit_to<W: Write>(
+    circuit: &Circuit,
+    format: OutputFormat,
+    w: &mut W,
+) -> Result<(), String> {
     match format {
-        OutputFormat::Qasm => {
-            let mut bytes = Vec::new();
-            qcc_parse::write_qasm(circuit, &mut bytes).map_err(|e| {
-                format!(
-                    "QASM backend cannot represent this circuit: {e}; \
-                     use --format json or --format binary for lossless output"
-                )
-            })?;
-            Ok(bytes)
-        }
+        OutputFormat::Qasm => qcc_parse::write_qasm(circuit, w).map_err(|e| {
+            format!(
+                "QASM backend cannot represent this circuit: {e}; \
+                 use --format json or --format binary for lossless output"
+            )
+        }),
         OutputFormat::Json => {
-            let mut text = to_json(circuit).map_err(|e| e.to_string())?;
-            text.push('\n');
-            Ok(text.into_bytes())
+            write_json(circuit, w, false).map_err(|e| format!("JSON output error: {e}"))?;
+            w.write_all(b"\n")
+                .map_err(|e| format!("could not write output: {e}"))
         }
-        OutputFormat::JsonPretty => Ok(to_json_pretty(circuit)
-            .map_err(|e| e.to_string())?
-            .into_bytes()),
-        OutputFormat::Binary => to_binary(circuit).map_err(|e| e.to_string()),
+        OutputFormat::JsonPretty => {
+            write_json(circuit, w, true).map_err(|e| format!("JSON output error: {e}"))
+        }
+        OutputFormat::Binary => {
+            write_binary(circuit, w).map_err(|e| format!("binary output error: {e}"))
+        }
     }
 }
 
-fn write_output(path: Option<&str>, bytes: &[u8]) -> Result<(), String> {
+fn qasm_preflight(circuit: &Circuit) -> Result<(), String> {
+    qcc_parse::write_qasm(circuit, &mut std::io::sink()).map_err(|e| {
+        format!(
+            "QASM backend cannot represent this circuit: {e}; \
+             use --format json or --format binary for lossless output"
+        )
+    })
+}
+
+fn write_output(circuit: &Circuit, format: OutputFormat, path: Option<&str>) -> Result<(), String> {
+    static NEXT_TEMP: AtomicUsize = AtomicUsize::new(0);
     match path {
         None | Some("-") => {
-            let mut stdout = std::io::stdout().lock();
-            stdout
-                .write_all(bytes)
-                .map_err(|e| format!("could not write stdout: {e}"))?;
-            stdout
+            // Preserve clean stdout on QASM backend errors (no partial output).
+            if matches!(format, OutputFormat::Qasm) {
+                qasm_preflight(circuit)?;
+            }
+            let stdout = std::io::stdout();
+            let mut writer = BufWriter::with_capacity(64 * 1024, stdout.lock());
+            write_circuit_to(circuit, format, &mut writer)?;
+            writer
                 .flush()
                 .map_err(|e| format!("could not flush stdout: {e}"))
         }
-        Some(path) => fs::write(path, bytes).map_err(|e| format!("could not write `{path}`: {e}")),
+        Some(path) => {
+            let target = Path::new(path);
+            let parent = target
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or_else(|| Path::new("."));
+            let file_name = target
+                .file_name()
+                .and_then(|n| n.to_str())
+                .ok_or_else(|| format!("invalid output path `{path}`"))?;
+            let tmp = parent.join(format!(
+                ".{file_name}.qcc-tmp-{}-{}",
+                std::process::id(),
+                NEXT_TEMP.fetch_add(1, Ordering::Relaxed)
+            ));
+            let result = (|| -> Result<(), String> {
+                let file = File::create(&tmp)
+                    .map_err(|e| format!("could not create `{}`: {e}", tmp.display()))?;
+                let mut writer = BufWriter::with_capacity(64 * 1024, file);
+                write_circuit_to(circuit, format, &mut writer)?;
+                writer
+                    .flush()
+                    .map_err(|e| format!("could not write `{}`: {e}", tmp.display()))?;
+                drop(writer);
+                fs::rename(&tmp, target).map_err(|e| format!("could not replace `{path}`: {e}"))?;
+                Ok(())
+            })();
+            if result.is_err() {
+                let _ = fs::remove_file(&tmp);
+            }
+            result
+        }
     }
 }
 
@@ -640,18 +684,22 @@ fn compile_command(args: &[String]) -> Result<i32, String> {
             .map_err(|e| format!("layout error: {e}"))?;
         let routed = route(&circuit, &target.coupling, &initial_layout)
             .map_err(|e| format!("routing error: {e}"))?;
+        // The logical input circuit is no longer needed; release it before
+        // restoring/lowering so large compilations do not hold three arenas.
+        drop(circuit);
         let mut swaps = routed.swaps_inserted;
         let mut final_layout = routed.final_layout;
         let mut physical = routed.circuit;
-        if !parsed.keep_final_layout {
+        if !parsed.keep_final_layout && final_layout != initial_layout {
             let restored =
-                restore_layout(&physical, &target.coupling, &final_layout, &initial_layout)
+                restore_layout_owned(physical, &target.coupling, &final_layout, &initial_layout)
                     .map_err(|e| format!("layout restoration error: {e}"))?;
             swaps += restored.swaps_inserted;
             physical = restored.circuit;
             final_layout = restored.layout;
         }
         let lowered = lower_to_basis(&physical, target.basis);
+        drop(physical);
         target
             .validate_circuit(&lowered)
             .map_err(|e| format!("target compliance error: {e}"))?;
@@ -688,7 +736,6 @@ fn compile_command(args: &[String]) -> Result<i32, String> {
         }
     }
 
-    let bytes = encode_output(&circuit, format)?;
-    write_output(parsed.output.as_deref(), &bytes)?;
+    write_output(&circuit, format, parsed.output.as_deref())?;
     Ok(0)
 }
