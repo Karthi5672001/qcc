@@ -313,3 +313,36 @@ fault-tolerant (the physical `T` is a single-qubit non-Clifford gate on an
 ancilla). Surface-code layouts and `k > 1` magic-state schemes remain future
 work. Keep fault injection deterministic for a fixed seed and keep the
 zero-noise/clean equality tested when adding channels.
+
+## D14. Decoder interface: syndrome bits are stabilizer anticommutation flags; lookup decoding is exact for small codes
+
+**Decision.** `qcc-decode` defines `Decoder` with `syndrome_len()` and
+`decode(&[bool]) -> Result<PauliString, DecodeError>`. Syndrome bit `i` is `1`
+iff the error anticommutes with stabilizer generator `i` (the measured outcome
+is `-1` relative to the code state), matching `qcc_qec::StabilizerCode`'s
+generator order. `LookupDecoder::from_code(code, max_weight)` enumerates
+non-identity Pauli errors of increasing weight and stores the first error per
+syndrome (deterministic), with the zero syndrome mapped to the identity. With
+`max_weight = floor((d-1)/2)` it corrects every correctable error; the weight
+is a parameter because codes such as the repetition code correct more X errors
+than their quantum distance suggests. `detection_events` turns syndrome rounds
+into the XOR-difference bits consumed by matching-style decoders, with the
+expected first-round syndrome supplied by the caller. The reference
+memory-experiment tests use a Z-basis data readout, which reveals the X part
+of the error up to a codeword; the decoder is fed that X part's true Pauli
+syndrome (codewords have trivial syndrome), and a run fails when the decoded
+correction changes the measured logical-Z outcome.
+
+**Why.** This keeps the decoder interface independent of any particular
+hardware readout while making the reference decoder exact and reproducible on
+small codes. It also matches the existing QEC lowering: syndrome extraction is
+emitted internally, so the decoder only needs Pauli syndromes and classical
+records.
+
+**Obligations.** M11+ should add graph-based decoders (minimum-weight perfect
+matching, union-find) behind the same trait, a first-class syndrome /
+detection-event operation in the logical IR, decoder benchmarks over repeated
+rounds with measurement errors, and lossless serialization of
+`LogicalCircuit`s. Decoder statefulness (for streaming hardware decoders) can
+be expressed as interior mutability or a `&mut self` variant without changing
+the syndrome convention.

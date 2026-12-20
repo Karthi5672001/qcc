@@ -123,6 +123,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "qcc-decode"
+version = "0.1.0"
+dependencies = [
+ "qcc-core",
+ "qcc-qec",
+ "qcc-sim",
+ "rand",
+ "rand_chacha",
+]
+
+[[package]]
 name = "qcc-format"
 version = "0.1.0"
 dependencies = [

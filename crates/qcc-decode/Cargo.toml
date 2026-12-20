@@ -1,0 +1,16 @@
+[package]
+name = "qcc-decode"
+description = "Decoder interface and reference decoders for qcc QEC circuits"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+qcc-core = { path = "../qcc-core" }
+qcc-qec = { path = "../qcc-qec" }
+
+[dev-dependencies]
+qcc-sim = { path = "../qcc-sim" }
+rand.workspace = true
+rand_chacha.workspace = true

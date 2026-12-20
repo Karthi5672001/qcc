@@ -3,6 +3,7 @@ resolver = "3"
 members = [
     "crates/qcc-cli",
     "crates/qcc-core",
+    "crates/qcc-decode",
     "crates/qcc-format",
     "crates/qcc-opt",
     "crates/qcc-parse",
