@@ -383,3 +383,63 @@ fn transpiles_a_larger_circuit_on_a_grid() {
     assert!(result.circuit.len() >= logical.len());
     assert!(result.swaps_inserted > 0);
 }
+
+#[test]
+fn restore_layout_returns_logical_qubits_to_initial_positions() {
+    use qcc_target::restore_layout;
+
+    let coupling = CouplingMap::line(3);
+    let initial = Layout::trivial(3, 3).unwrap();
+    let mut logical = Circuit::new(3, 0);
+    logical.add_gate(GateKind::Cx, &[0, 2], &[]);
+    logical.add_gate(GateKind::Rz, &[1], &[0.3]);
+    let routed = route(&logical, &coupling, &initial).unwrap();
+    assert_ne!(routed.final_layout, initial);
+    let restored =
+        restore_layout(&routed.circuit, &coupling, &routed.final_layout, &initial).unwrap();
+    assert_eq!(restored.layout, initial);
+    restored.circuit.validate().unwrap();
+    assert!(restored.swaps_inserted > 0);
+    for node in restored.circuit.iter() {
+        if node.op.as_gate() == Some(GateKind::Swap) {
+            assert!(coupling.is_adjacent(node.qubits[0], node.qubits[1]));
+        }
+    }
+    logical_equiv(&logical, &restored.circuit, &initial, &initial, 1e-12);
+
+    // Disconnected two-component architecture: restoration must stay inside
+    // each component and still restore all logical tokens.
+    let coupling = CouplingMap::from_edges(6, &[(0, 1), (1, 2), (3, 4), (4, 5)]).unwrap();
+    let initial = Layout::trivial(6, 6).unwrap();
+    let mut logical = Circuit::new(6, 0);
+    logical.add_gate(GateKind::Cx, &[0, 2], &[]);
+    logical.add_gate(GateKind::Cx, &[3, 5], &[]);
+    let routed = route(&logical, &coupling, &initial).unwrap();
+    let restored =
+        restore_layout(&routed.circuit, &coupling, &routed.final_layout, &initial).unwrap();
+    assert_eq!(restored.layout, initial);
+    restored.circuit.validate().unwrap();
+    for node in restored.circuit.iter() {
+        if node.op.as_gate() == Some(GateKind::Swap) {
+            assert!(coupling.is_adjacent(node.qubits[0], node.qubits[1]));
+        }
+    }
+    logical_equiv(&logical, &restored.circuit, &initial, &initial, 1e-12);
+}
+
+#[test]
+fn restore_layout_handles_unused_physical_qubits() {
+    use qcc_target::restore_layout;
+
+    let coupling = CouplingMap::line(5);
+    let initial = Layout::trivial(3, 5).unwrap();
+    let mut logical = Circuit::new(3, 0);
+    logical.add_gate(GateKind::Cx, &[0, 2], &[]);
+    logical.add_gate(GateKind::H, &[1], &[]);
+    let routed = route(&logical, &coupling, &initial).unwrap();
+    let restored =
+        restore_layout(&routed.circuit, &coupling, &routed.final_layout, &initial).unwrap();
+    assert_eq!(restored.layout, initial);
+    restored.circuit.validate().unwrap();
+    logical_equiv(&logical, &restored.circuit, &initial, &initial, 1e-12);
+}

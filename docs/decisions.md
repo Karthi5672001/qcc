@@ -163,3 +163,41 @@ respect the compiler-fence contract and match the M2 `WireIndex` fence model.
 classical control must preserve these constraints; M6 output may serialize the
 schedule alongside the circuit, and M7 may add explicit dependency-graph or
 resource-constrained scheduling behind the same `Schedule`/`TimingModel` API.
+
+## D10. Lossless JSON/binary are the primary backends; QASM 2 stays strict; CLI restores layout by default
+
+**Decision.** `qcc-format` defines two versioned lossless encodings covering every
+IR node and condition. JSON (`format: "qcc.circuit"`, `version: 1`) uses a
+canonical node schema with compact and pretty emitters and Rust's shortest
+round-tripping `f64` formatting; it rejects non-finite parameters because JSON
+has no NaN/Infinity literal. Binary (`magic "QCCB"`, `version: 1`) is a
+compact little-endian tagged node stream whose parameters are raw IEEE-754
+bits, preserving every value (including NaN and `-0.0`). Decoders rebuild only
+through the public `Circuit` builder methods and finish with
+`Circuit::validate`, so malformed inputs become `FormatError`s rather than
+invalid circuits.
+
+The `qcc` CLI (`qcc-cli`) accepts QASM 2, JSON, or binary with auto-detection,
+optionally runs peephole optimization, target layout/routing/native lowering,
+and an ASAP/ALAP schedule report, and can emit QASM 2, compact/pretty JSON, or
+binary. For standalone target compilation, routing's final layout is restored
+to the initial physical layout by appending SWAP gates on coupling edges (using
+a deterministic spanning-forest token-restoration pass in `qcc-target`);
+`--keep-final-layout` keeps the router's output without restoration and reports
+the final layout in verbose output. The QASM 2 backend remains strict per D6:
+unprintable guarded regions return an error directing users to lossless JSON or
+binary.
+
+**Why.** This fulfils D6's M6 obligation and makes dynamic/QEC circuits
+round-trippable without QASM 2 limitations. Restoring the initial layout by
+default makes a standalone compiled circuit's logical ordering match its input
+(important for QASM output, which has no layout metadata), while keeping the
+fewer-SWAP hardware mode available explicitly. Everything — including the CLI
+argument parser and JSON parser — is self-built with no new external
+dependencies.
+
+**Obligations.** Adding new IR operations in M8+ requires a JSON `op` variant
+and a binary node tag with a version bump if the header layout changes; old
+version errors must stay explicit. M7 should add scale benchmarks for JSON and
+binary encode/decode (and streaming if needed for 10M-gate outputs), and future
+CLI flags/subcommands should preserve deterministic output.

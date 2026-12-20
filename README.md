@@ -2,7 +2,7 @@
 
 Rust workspace for a quantum compiler designed for large circuits (target: 10M gates, ~2 GB peak RAM, a few minutes on a laptop).
 
-## Status: M0, M1, M1.5, M2, M3, M4, and M5 complete
+## Status: M0, M1, M1.5, M2, M3, M4, M5, and M6 complete
 
 - `qcc-core` — compact arena IR (`Circuit`) with gates, measurement, reset, barrier, and classically guarded regions (`IF ... END_IF` + condition table, conditions on clbit ranges, little-endian); universal gate set + documented matrix conventions; validation; deterministic random circuit generation.
 - `qcc-sim` — dense statevector simulator (universal, with measurement/reset, classical-bit tracking, and `if` execution) and Aaronson–Gottesman stabilizer simulator (Clifford + measurement/reset + classical state); both skip guarded regions without consuming randomness.
@@ -13,8 +13,10 @@ Rust workspace for a quantum compiler designed for large circuits (target: 10M g
 - `qcc-synth` — self-built dense linear algebra (cyclic real-symmetric Jacobi, Hermitian eigendecomposition via a real embedding, one-sided Jacobi SVD, cosine-sine decomposition, unitary diagonalisation); single-qubit ZYZ/`U3` extraction; KAK two-qubit synthesis with the optimal 0–3 CX count; Quantum Shannon Decomposition for arbitrary `n`-qubit unitaries (CSD + multiplexor demultiplexing + Gray-code multiplexed rotations, with KAK as the two-qubit base case); native-basis lowering to `{U3 | Rz+Ry | Rz+Rx} × {Cx | Cz}` preserving measurements, resets, barriers, and `IF ... END_IF` regions; all oracle-verified.
 - `qcc-target` — M4 target layer: generic undirected coupling graph (`CouplingMap`: custom edges plus line, ring, grid, star, complete presets); injective `Layout` with trivial, deterministic greedy interaction-based, or fixed initial placement; deterministic shortest-path routing that inserts physical SWAPs on coupling edges and preserves measurements, resets, barriers, and classically guarded regions (conditional SWAPs are undone inside each guard so the post-region layout is branch-independent); `Target` (coupling graph + native basis) with compliance checking; `transpile` = layout → route → native-basis lowering, plus dynamic/unitary oracle tests.
 - `qcc-sched` — M5 timing-aware scheduler: configurable `TimingModel` (per-gate-kind, measurement, reset, and zero-duration virtual gates); deterministic linear-time ASAP + ALAP list scheduling with makespan and per-node slack/criticality; enforces per-qubit order, two-qubit occupancy, measurement/reset durations, classical clbit write/read ordering, nested `if ... endif` condition dependencies, and zero-duration barrier synchronization on covered qubits.
+- `qcc-format` — M6 lossless serialization for every IR node, including measurements, resets, barriers, and nested `if ... endif` conditions: canonical JSON schema (`qcc.circuit` v1, compact and pretty; exact shortest-roundtrip floats; rejects non-finite numbers) and compact little-endian binary (`QCCB` v1, raw `f64` bits so every value including NaN/-0.0 is preserved); strict decoding validates through the arena builder and `Circuit::validate`.
+- `qcc-cli` (`qcc` binary) — M6 self-built CLI with `compile`, `targets`, `--help`, and `--version`: auto-detects QASM 2 / JSON / binary input (file or stdin), optionally runs peephole optimization, transpiles for line/ring/grid/star/complete/custom targets with selectable native bases and layouts, restores the initial physical layout by default (`--keep-final-layout` to skip), optionally reports ASAP/ALAP schedule makespan and critical-op count, and emits QASM 2, JSON (compact/pretty), or binary. QASM 2 backend reports a clear error for guarded regions it cannot express and points to the lossless formats.
 
-Nothing here is a wrapper around an existing quantum SDK: the IR, simulators, equivalence checks, lexer, parser, printer, and synthesis linear algebra are implemented in this workspace.
+Nothing here is a wrapper around an existing quantum SDK: the IR, simulators, equivalence checks, lexer, parser, printer, lossless serializers, CLI argument parser, and synthesis linear algebra are implemented in this workspace.
 
 Known QASM 2 printer limitation: an `if` region can be printed only when its condition covers the whole classical register `c` and it guards exactly one native gate, measure, or reset (QASM 2 cannot express anything else); otherwise `write_qasm` returns an `InvalidData` error.
 
@@ -31,7 +33,8 @@ Design decisions and their forward obligations are recorded in [`docs/decisions.
 | Peephole, 10M gates | < 1 s single-threaded | `peephole_scale` bench |
 | QASM parse | 10M gates in < 5 s, < 1 GB peak | `parse_scale` bench, `tests/parser.rs` |
 | Scheduling, 10M nodes | < 1 s (ASAP + ALAP) | `schedule_scale` bench |
-| End-to-end scale | 10M gates, < 2 GB RSS, < 5 min | M6–M7 |
+| Lossless JSON/binary round-trip | exact for all IR nodes and f64 bits | `qcc-format` tests |
+| End-to-end scale | 10M gates, < 2 GB RSS, < 5 min | M7 |
 
 ## Measurements (release build, Apple Silicon)
 
@@ -105,8 +108,14 @@ cargo bench -p qcc-parse --bench lexer_scale   # lexer throughput
 cargo bench -p qcc-parse --bench parse_scale   # QASM file → Circuit at 1M, 5M, 10M gates
 cargo bench -p qcc-opt --bench peephole_scale  # peephole optimizer at 1M, 5M, 10M gates
 cargo bench -p qcc-sched --bench schedule_scale  # ASAP + ALAP scheduling at 1M, 5M, 10M nodes
+
+# CLI (binary target name: qcc)
+cargo run -p qcc-cli --bin qcc -- --help
+cargo run -p qcc-cli --bin qcc -- compile input.qasm --target line --qubits 5 -o out.json
+cargo run -p qcc-cli --bin qcc -- compile out.json --format binary -o out.qcc
+cargo run -p qcc-cli --bin qcc -- compile out.qcc --format qasm
 ```
 
 ## Roadmap (high level)
 
-M0 oracle + IR ✓ → M1 QASM frontend ✓ → M1.5 user gates, `opaque`, `if` ✓ → M2 pass engine + peephole ✓ → M3 synthesis (1q/ZYZ, KAK 2q, QSD n-qubit, native lowering) ✓ → M4 targets + mapping/routing ✓ → M5 scheduling (ASAP/ALAP timing, barriers, guards) ✓ → M6 CLI/backends (+ lossless JSON/binary output) → M7 scale hardening → M8 logical QEC IR (first-class logical ops) → M9 magic states + fault injection → M10 decoder interface → M11+ qLDPC, neutral-atom movement, distributed.
+M0 oracle + IR ✓ → M1 QASM frontend ✓ → M1.5 user gates, `opaque`, `if` ✓ → M2 pass engine + peephole ✓ → M3 synthesis (1q/ZYZ, KAK 2q, QSD n-qubit, native lowering) ✓ → M4 targets + mapping/routing ✓ → M5 scheduling (ASAP/ALAP timing, barriers, guards) ✓ → M6 CLI/backends + lossless JSON/binary ✓ → M7 scale hardening → M8 logical QEC IR (first-class logical ops) → M9 magic states + fault injection → M10 decoder interface → M11+ qLDPC, neutral-atom movement, distributed.

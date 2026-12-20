@@ -1,7 +1,9 @@
 [workspace]
 resolver = "3"
 members = [
+    "crates/qcc-cli",
     "crates/qcc-core",
+    "crates/qcc-format",
     "crates/qcc-opt",
     "crates/qcc-parse",
     "crates/qcc-pass",

@@ -1,0 +1,23 @@
+[package]
+name = "qcc-cli"
+description = "Command-line compiler frontend and backends for qcc"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "qcc"
+path = "src/main.rs"
+
+[dependencies]
+qcc-core = { path = "../qcc-core" }
+qcc-format = { path = "../qcc-format" }
+qcc-opt = { path = "../qcc-opt" }
+qcc-parse = { path = "../qcc-parse" }
+qcc-sched = { path = "../qcc-sched" }
+qcc-synth = { path = "../qcc-synth" }
+qcc-target = { path = "../qcc-target" }
+
+[dev-dependencies]
+qcc-verify = { path = "../qcc-verify" }

@@ -100,12 +100,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "qcc-cli"
+version = "0.1.0"
+dependencies = [
+ "qcc-core",
+ "qcc-format",
+ "qcc-opt",
+ "qcc-parse",
+ "qcc-sched",
+ "qcc-synth",
+ "qcc-target",
+ "qcc-verify",
+]
+
+[[package]]
 name = "qcc-core"
 version = "0.1.0"
 dependencies = [
  "num-complex",
  "rand",
  "rand_chacha",
+]
+
+[[package]]
+name = "qcc-format"
+version = "0.1.0"
+dependencies = [
+ "qcc-core",
 ]
 
 [[package]]
