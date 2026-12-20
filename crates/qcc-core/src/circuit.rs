@@ -33,6 +33,14 @@ impl OpCode {
     pub const RESET: OpCode = OpCode(0x0101);
     /// `barrier q0, q1, ...`; arguments are the covered qubits (variable arity).
     pub const BARRIER: OpCode = OpCode(0x0102);
+    /// Start of a classically guarded region: `if (clbits[..] == value)`.
+    ///
+    /// The node's argument is an index into the circuit's condition table;
+    /// the region runs until the matching [`OpCode::END_IF`]. `if` nodes can
+    /// nest.
+    pub const IF: OpCode = OpCode(0x0103);
+    /// End of a classically guarded region.
+    pub const END_IF: OpCode = OpCode(0x0104);
 
     /// Opcode for a unitary gate.
     pub const fn gate(kind: GateKind) -> Self {
@@ -59,6 +67,16 @@ impl OpCode {
         self.0 == Self::BARRIER.0
     }
 
+    /// Whether this starts a classically guarded region.
+    pub const fn is_if(self) -> bool {
+        self.0 == Self::IF.0
+    }
+
+    /// Whether this ends a classically guarded region.
+    pub const fn is_end_if(self) -> bool {
+        self.0 == Self::END_IF.0
+    }
+
     /// Number of real parameters for this opcode (derived, never stored).
     pub fn num_params(self) -> u8 {
         match self.as_gate() {
@@ -77,10 +95,25 @@ impl OpCode {
             "reset"
         } else if self.is_barrier() {
             "barrier"
+        } else if self.is_if() {
+            "if"
+        } else if self.is_end_if() {
+            "endif"
         } else {
             "invalid"
         }
     }
+}
+
+/// A classical-register condition: execute the guarded region iff the
+/// `width` clbits starting at `offset` form the unsigned integer `value`.
+///
+/// Bits are little-endian: `clbits[offset + i]` has weight `2^i`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Condition {
+    pub offset: u32,
+    pub width: u32,
+    pub value: u64,
 }
 
 /// One node of the arena. 12 bytes.
@@ -104,6 +137,8 @@ pub struct NodeRef<'a> {
     pub qubits: &'a [u32],
     pub clbits: &'a [u32],
     pub params: &'a [f64],
+    /// Present only on `if` nodes.
+    pub condition: Option<Condition>,
 }
 
 impl NodeRef<'_> {
@@ -125,6 +160,16 @@ impl NodeRef<'_> {
     /// Whether this node is a barrier.
     pub fn is_barrier(&self) -> bool {
         self.op.is_barrier()
+    }
+
+    /// Whether this node starts a classically guarded region.
+    pub fn is_if(&self) -> bool {
+        self.op.is_if()
+    }
+
+    /// Whether this node ends a classically guarded region.
+    pub fn is_end_if(&self) -> bool {
+        self.op.is_end_if()
     }
 }
 
@@ -157,6 +202,14 @@ pub enum CircuitError {
     CorruptNode {
         node: usize,
     },
+    InvalidCondition {
+        offset: u32,
+        width: u32,
+        num_clbits: u32,
+    },
+    UnbalancedConditional {
+        node: usize,
+    },
     TooLarge,
 }
 
@@ -180,6 +233,18 @@ impl fmt::Display for CircuitError {
             }
             CircuitError::InvalidOpcode(op) => write!(f, "invalid opcode {op:#x}"),
             CircuitError::CorruptNode { node } => write!(f, "corrupt node at index {node}"),
+            CircuitError::InvalidCondition {
+                offset,
+                width,
+                num_clbits,
+            } => write!(
+                f,
+                "invalid condition: no clbits {offset}..{} in a register of size {num_clbits} (or a value that does not fit)",
+                u64::from(*offset) + u64::from(*width)
+            ),
+            CircuitError::UnbalancedConditional { node } => {
+                write!(f, "unbalanced if/endif at node {node}")
+            }
             CircuitError::TooLarge => write!(f, "circuit exceeds u32 arena limits"),
         }
     }
@@ -199,6 +264,7 @@ pub struct Circuit {
     nodes: Vec<Node>,
     args: Vec<u32>,
     params: Vec<f64>,
+    conditions: Vec<Condition>,
 }
 
 impl Circuit {
@@ -210,6 +276,7 @@ impl Circuit {
             nodes: Vec::new(),
             args: Vec::new(),
             params: Vec::new(),
+            conditions: Vec::new(),
         }
     }
 
@@ -238,6 +305,7 @@ impl Circuit {
         self.nodes.len() * std::mem::size_of::<Node>()
             + self.args.len() * std::mem::size_of::<u32>()
             + self.params.len() * std::mem::size_of::<f64>()
+            + self.conditions.len() * std::mem::size_of::<Condition>()
     }
 
     /// Append a unitary gate.
@@ -365,6 +433,69 @@ impl Circuit {
             .unwrap_or_else(|e| panic!("invalid barrier: {e}"))
     }
 
+    /// Append the start of a classically guarded region.
+    ///
+    /// Every node after this one, up to the matching
+    /// [`Circuit::try_add_end_if`], is executed only if the condition holds.
+    /// Regions may nest; [`Circuit::validate`] checks the pairing.
+    pub fn try_add_if(&mut self, cond: Condition) -> Result<NodeId, CircuitError> {
+        let width_ok = cond.width > 0
+            && u64::from(cond.offset) + u64::from(cond.width) <= u64::from(self.num_clbits)
+            && (cond.width >= 64 || cond.value < (1u64 << cond.width));
+        if !width_ok {
+            return Err(CircuitError::InvalidCondition {
+                offset: cond.offset,
+                width: cond.width,
+                num_clbits: self.num_clbits,
+            });
+        }
+        let cond_id = self.conditions.len();
+        if cond_id >= u32::MAX as usize
+            || self.nodes.len() >= u32::MAX as usize
+            || self.args.len() >= u32::MAX as usize
+        {
+            return Err(CircuitError::TooLarge);
+        }
+        let args_off = self.args.len() as u32;
+        self.conditions.push(cond);
+        self.args.push(cond_id as u32);
+        let id = self.nodes.len();
+        self.nodes.push(Node {
+            op: OpCode::IF.0,
+            arity: 0,
+            args_off,
+            params_off: 0,
+        });
+        Ok(NodeId(id as u32))
+    }
+
+    /// Append an `if` guard. See [`Circuit::try_add_if`].
+    pub fn add_if(&mut self, cond: Condition) -> NodeId {
+        self.try_add_if(cond)
+            .unwrap_or_else(|e| panic!("invalid if: {e}"))
+    }
+
+    /// Append the end of the innermost open classically guarded region.
+    pub fn try_add_end_if(&mut self) -> Result<NodeId, CircuitError> {
+        if self.nodes.len() >= u32::MAX as usize {
+            return Err(CircuitError::TooLarge);
+        }
+        let id = self.nodes.len();
+        self.nodes.push(Node {
+            op: OpCode::END_IF.0,
+            arity: 0,
+            args_off: 0,
+            params_off: 0,
+        });
+        Ok(NodeId(id as u32))
+    }
+
+    /// Append an `endif` marker. See [`Circuit::try_add_end_if`].
+    pub fn add_end_if(&mut self) -> NodeId {
+        self.try_add_end_if()
+            .unwrap_or_else(|e| panic!("invalid endif: {e}"))
+    }
+
     fn push_node(
         &mut self,
         op: OpCode,
@@ -407,12 +538,18 @@ impl Circuit {
         let np = op.num_params() as usize;
         let off = n.args_off as usize;
         let poff = n.params_off as usize;
+        let condition = if op.is_if() {
+            Some(self.conditions[self.args[off] as usize])
+        } else {
+            None
+        };
         NodeRef {
             id,
             op,
             qubits: &self.args[off..off + nq],
             clbits: &self.args[off + nq..off + nq + nc],
             params: &self.params[poff..poff + np],
+            condition,
         }
     }
 
@@ -428,28 +565,39 @@ impl Circuit {
             .all(|n| n.op.as_gate().is_some() || n.op.is_barrier())
     }
 
-    /// Whether every gate is Clifford. Measurements, resets, and barriers are
-    /// allowed.
+    /// Whether every gate is Clifford. Measurements, resets, barriers, and
+    /// classical conditionals are allowed.
     pub fn is_clifford(&self) -> bool {
         self.iter().all(|n| match n.op.as_gate() {
             Some(g) => g.is_clifford(),
-            None => n.op.is_measure() || n.op.is_reset() || n.op.is_barrier(),
+            None => {
+                n.op.is_measure()
+                    || n.op.is_reset()
+                    || n.op.is_barrier()
+                    || n.op.is_if()
+                    || n.op.is_end_if()
+            }
         })
     }
 
     /// Check all arena invariants and operand ranges.
     pub fn validate(&self) -> Result<(), CircuitError> {
+        let mut if_depth: usize = 0;
         for (idx, n) in self.nodes.iter().enumerate() {
             let op = OpCode(n.op);
-            // (fixed arity, or variable, number of clbit arguments)
-            let (fixed_arity, n_clbits) = if let Some(g) = op.as_gate() {
-                (Some(u16::from(g.arity())), 0usize)
+            // (fixed arity or variable, number of clbit arguments, extra args)
+            let (fixed_arity, n_clbits, n_extra) = if let Some(g) = op.as_gate() {
+                (Some(u16::from(g.arity())), 0usize, 0usize)
             } else if op.is_measure() {
-                (Some(1), 1)
+                (Some(1), 1, 0)
             } else if op.is_reset() {
-                (Some(1), 0)
+                (Some(1), 0, 0)
             } else if op.is_barrier() {
-                (None, 0)
+                (None, 0, 0)
+            } else if op.is_if() {
+                (Some(0), 0, 1)
+            } else if op.is_end_if() {
+                (Some(0), 0, 0)
             } else {
                 return Err(CircuitError::InvalidOpcode(n.op));
             };
@@ -460,7 +608,7 @@ impl Circuit {
             }
             let nq = n.arity as usize;
             let off = n.args_off as usize;
-            let n_args = nq + n_clbits;
+            let n_args = nq + n_clbits + n_extra;
             if off
                 .checked_add(n_args)
                 .is_none_or(|end| end > self.args.len())
@@ -475,7 +623,7 @@ impl Circuit {
                     });
                 }
             }
-            for &c in &self.args[off + nq..off + n_args] {
+            for &c in &self.args[off + nq..off + nq + n_clbits] {
                 if c >= self.num_clbits {
                     return Err(CircuitError::ClbitOutOfRange {
                         clbit: c,
@@ -490,6 +638,29 @@ impl Circuit {
             {
                 return Err(CircuitError::CorruptNode { node: idx });
             }
+            if op.is_if() {
+                let cond_id = self.args[off + nq + n_clbits] as usize;
+                let Some(cond) = self.conditions.get(cond_id) else {
+                    return Err(CircuitError::CorruptNode { node: idx });
+                };
+                let ok = cond.width > 0
+                    && u64::from(cond.offset) + u64::from(cond.width) <= u64::from(self.num_clbits)
+                    && (cond.width >= 64 || cond.value < (1u64 << cond.width));
+                if !ok {
+                    return Err(CircuitError::CorruptNode { node: idx });
+                }
+                if_depth += 1;
+            } else if op.is_end_if() {
+                if if_depth == 0 {
+                    return Err(CircuitError::UnbalancedConditional { node: idx });
+                }
+                if_depth -= 1;
+            }
+        }
+        if if_depth != 0 {
+            return Err(CircuitError::UnbalancedConditional {
+                node: self.nodes.len(),
+            });
         }
         Ok(())
     }
@@ -569,6 +740,132 @@ mod tests {
         c2.validate().unwrap();
         assert_eq!(c2.get(b).qubits, &[0, 2, 3]);
         assert_eq!(c2.len(), 3);
+    }
+
+    #[test]
+    fn conditional_guards_construct_and_validate() {
+        let mut c = Circuit::new(1, 2);
+        let cond = Condition {
+            offset: 0,
+            width: 2,
+            value: 1,
+        };
+        let if_id = c.add_if(cond);
+        c.add_gate(H, &[0], &[]);
+        let end = c.add_end_if();
+        c.validate().unwrap();
+
+        let n = c.get(if_id);
+        assert!(n.is_if());
+        assert_eq!(n.op, OpCode::IF);
+        assert_eq!(n.condition, Some(cond));
+        assert!(n.qubits.is_empty());
+        assert!(n.clbits.is_empty());
+        assert!(n.params.is_empty());
+        assert!(c.get(end).is_end_if());
+        assert!(!c.is_unitary());
+        assert!(c.is_clifford());
+        assert_eq!(
+            c.memory_bytes(),
+            3 * std::mem::size_of::<Node>()
+                + 2 * std::mem::size_of::<u32>() // cond id + H's qubit
+                + std::mem::size_of::<Condition>()
+        );
+
+        // Invalid conditions: zero width, out of range, value too large.
+        for bad in [
+            Condition {
+                offset: 0,
+                width: 0,
+                value: 0,
+            },
+            Condition {
+                offset: 1,
+                width: 2,
+                value: 0,
+            },
+            Condition {
+                offset: 0,
+                width: 2,
+                value: 4,
+            },
+        ] {
+            assert!(matches!(
+                c.try_add_if(bad),
+                Err(CircuitError::InvalidCondition { .. })
+            ));
+        }
+
+        // A maximal value for the register width is fine.
+        let ok = c
+            .try_add_if(Condition {
+                offset: 0,
+                width: 2,
+                value: 3,
+            })
+            .unwrap();
+        assert_eq!(
+            c.get(ok).condition,
+            Some(Condition {
+                offset: 0,
+                width: 2,
+                value: 3
+            })
+        );
+        c.try_add_end_if().unwrap();
+        c.validate().unwrap();
+    }
+
+    #[test]
+    fn validate_rejects_unbalanced_and_corrupt_conditionals() {
+        // Open guard without an endif.
+        let mut c = Circuit::new(1, 1);
+        c.add_if(Condition {
+            offset: 0,
+            width: 1,
+            value: 0,
+        });
+        assert!(matches!(
+            c.validate(),
+            Err(CircuitError::UnbalancedConditional { .. })
+        ));
+
+        // Stray endif.
+        let mut c = Circuit::new(1, 1);
+        c.add_end_if();
+        assert!(matches!(
+            c.validate(),
+            Err(CircuitError::UnbalancedConditional { .. })
+        ));
+
+        // A condition table entry that no longer fits the register.
+        let mut c = Circuit::new(1, 1);
+        c.add_if(Condition {
+            offset: 0,
+            width: 1,
+            value: 0,
+        });
+        c.add_end_if();
+        c.validate().unwrap();
+        c.conditions[0].width = 2;
+        assert!(matches!(
+            c.validate(),
+            Err(CircuitError::CorruptNode { .. })
+        ));
+
+        // An out-of-range condition index in the argument pool.
+        let mut c = Circuit::new(1, 1);
+        let id = c.add_if(Condition {
+            offset: 0,
+            width: 1,
+            value: 0,
+        });
+        c.add_end_if();
+        c.args[id.0 as usize] = 7;
+        assert!(matches!(
+            c.validate(),
+            Err(CircuitError::CorruptNode { .. })
+        ));
     }
 
     #[test]

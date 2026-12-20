@@ -272,16 +272,6 @@ fn wide_barriers_are_split_into_chunks() {
 }
 
 #[test]
-fn deferred_statements_have_clear_errors() {
-    assert_eq!(err("OPENQASM 2.0;\ngate foo a { }").span, Span::new(2, 1));
-    assert_eq!(err("OPENQASM 2.0;\nopaque foo;").span, Span::new(2, 1));
-    assert_eq!(
-        err("OPENQASM 2.0;\nqreg q[1];\ncreg c[1];\nif (c == 1) x q[0];").span,
-        Span::new(4, 1)
-    );
-}
-
-#[test]
 fn unknown_gate_and_include_errors() {
     assert_eq!(
         err("OPENQASM 2.0;\nqreg q[1];\nfoo q[0];").span,

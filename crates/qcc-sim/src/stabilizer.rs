@@ -390,21 +390,46 @@ impl StabilizerState {
 }
 
 /// Run `circuit` on the stabilizer simulator starting from `|0...0>`.
+///
+/// Tracks classical bits written by measurements and honours `if` guards
+/// (including nested ones). Nodes inside a skipped region are not executed
+/// and consume no randomness, matching the statevector simulator.
 pub fn run_stabilizer(
     circuit: &Circuit,
     rng: &mut impl Rng,
 ) -> Result<StabilizerSimulation, SimError> {
     let mut state = StabilizerState::new(circuit.num_qubits());
     let mut outcomes = Vec::new();
+    let mut clbits = vec![false; circuit.num_clbits() as usize];
+    let mut skip_depth: usize = 0;
     for node in circuit.iter() {
+        if node.op.is_if() {
+            if skip_depth > 0 {
+                skip_depth += 1;
+            } else if let Some(cond) = node.condition {
+                if !crate::condition_holds(&cond, &clbits) {
+                    skip_depth = 1;
+                }
+            }
+            continue;
+        }
+        if node.op.is_end_if() {
+            skip_depth = skip_depth.saturating_sub(1);
+            continue;
+        }
+        if skip_depth > 0 {
+            continue;
+        }
         if let Some(g) = node.op.as_gate() {
             state.apply_gate(g, node.qubits, node.params)?;
         } else if node.op.is_measure() {
             let q = node.qubits[0];
             let outcome = state.measure(q, rng);
+            let c = node.clbits[0];
+            clbits[c as usize] = outcome;
             outcomes.push(MeasurementOutcome {
                 qubit: q,
-                clbit: node.clbits[0],
+                clbit: c,
                 outcome,
             });
         } else if node.op.is_reset() {

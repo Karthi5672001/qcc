@@ -10,6 +10,7 @@ rust-version.workspace = true
 qcc-core = { path = "../qcc-core" }
 
 [dev-dependencies]
+qcc-sim = { path = "../qcc-sim" }
 qcc-verify = { path = "../qcc-verify" }
 
 [[bench]]

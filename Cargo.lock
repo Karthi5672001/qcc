@@ -82,6 +82,7 @@ name = "qcc-parse"
 version = "0.1.0"
 dependencies = [
  "qcc-core",
+ "qcc-sim",
  "qcc-verify",
 ]
 

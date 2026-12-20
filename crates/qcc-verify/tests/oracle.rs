@@ -2,8 +2,8 @@
 //! and randomized equivalence testing.
 
 use qcc_core::random::{RandomCircuitConfig, random_circuit, rng};
-use qcc_core::{Circuit, GateKind};
-use qcc_sim::{StabilizerState, StateVector, run_stabilizer, run_statevector};
+use qcc_core::{Circuit, Condition, GateKind, OpCode};
+use qcc_sim::{StabilizerState, StateVector, condition_holds, run_stabilizer, run_statevector};
 use qcc_verify::{
     VerifyError, check_unitary_equiv, is_equivalent, stabilizer_state_matches, unitary_matrix,
 };
@@ -332,6 +332,184 @@ fn barriers_are_semantically_transparent() {
     let st = run_stabilizer(&m, &mut rng(0)).unwrap();
     assert_eq!(sv.outcomes, st.outcomes);
     assert!(stabilizer_state_matches(&st.state, &sv.state, 1e-9).unwrap());
+}
+
+#[test]
+fn conditionals_execute_with_classical_state() {
+    use GateKind::*;
+
+    // c[0] = 1 from measuring X|0>. The first guard (value 1) fires, the
+    // second (value 2) does not, so q1 is flipped exactly once.
+    let mut c = Circuit::new(2, 2);
+    c.add_gate(X, &[0], &[]);
+    c.add_measure(0, 0);
+    c.add_if(Condition {
+        offset: 0,
+        width: 2,
+        value: 1,
+    });
+    c.add_gate(X, &[1], &[]);
+    c.add_end_if();
+    c.add_if(Condition {
+        offset: 0,
+        width: 2,
+        value: 2,
+    });
+    c.add_gate(X, &[1], &[]);
+    c.add_end_if();
+    c.add_measure(1, 1);
+    c.validate().unwrap();
+
+    let sv = run_statevector(&c, &mut rng(5)).unwrap();
+    let st = run_stabilizer(&c, &mut rng(5)).unwrap();
+    assert_eq!(sv.outcomes, st.outcomes);
+    assert_eq!(sv.outcomes.len(), 2);
+    assert!(sv.outcomes[0].outcome && sv.outcomes[1].outcome);
+    assert!(stabilizer_state_matches(&st.state, &sv.state, 1e-9).unwrap());
+    assert!((sv.state.amplitude(3) - qcc_core::C64::new(1.0, 0.0)).norm() < 1e-12);
+
+    // Little-endian register value: setting c[1] gives value 2.
+    let mut c = Circuit::new(2, 2);
+    c.add_gate(X, &[1], &[]);
+    c.add_measure(1, 1);
+    c.add_if(Condition {
+        offset: 0,
+        width: 2,
+        value: 2,
+    });
+    c.add_gate(X, &[0], &[]);
+    c.add_end_if();
+    c.add_measure(0, 0);
+    let sim = run_statevector(&c, &mut rng(6)).unwrap();
+    assert_eq!(sim.outcomes.len(), 2);
+    assert!(sim.outcomes.iter().all(|o| o.outcome));
+
+    // A skipped branch does not run its measurements.
+    let mut skipped = Circuit::new(1, 2);
+    skipped.add_if(Condition {
+        offset: 0,
+        width: 1,
+        value: 1,
+    });
+    skipped.add_measure(0, 1);
+    skipped.add_end_if();
+    let sim = run_statevector(&skipped, &mut rng(9)).unwrap();
+    assert!(sim.outcomes.is_empty());
+}
+
+#[test]
+fn nested_conditionals_skip_correctly() {
+    use GateKind::*;
+
+    // Outer false, inner true: everything in the outer region is skipped.
+    let mut c = Circuit::new(1, 1);
+    c.add_if(Condition {
+        offset: 0,
+        width: 1,
+        value: 1,
+    });
+    c.add_if(Condition {
+        offset: 0,
+        width: 1,
+        value: 0,
+    });
+    c.add_gate(X, &[0], &[]);
+    c.add_end_if();
+    c.add_gate(X, &[0], &[]);
+    c.add_end_if();
+    c.validate().unwrap();
+    let sv = run_statevector(&c, &mut rng(0)).unwrap();
+    let st = run_stabilizer(&c, &mut rng(0)).unwrap();
+    assert!((sv.state.amplitude(0) - qcc_core::C64::new(1.0, 0.0)).norm() < 1e-12);
+    assert!(stabilizer_state_matches(&st.state, &sv.state, 1e-9).unwrap());
+
+    // Outer true, inner false: only the inner region is skipped, the rest runs.
+    let mut c = Circuit::new(1, 1);
+    c.add_if(Condition {
+        offset: 0,
+        width: 1,
+        value: 0,
+    });
+    c.add_if(Condition {
+        offset: 0,
+        width: 1,
+        value: 1,
+    });
+    c.add_gate(X, &[0], &[]);
+    c.add_end_if();
+    c.add_gate(X, &[0], &[]);
+    c.add_end_if();
+    c.validate().unwrap();
+    let sv = run_statevector(&c, &mut rng(0)).unwrap();
+    let st = run_stabilizer(&c, &mut rng(0)).unwrap();
+    assert!((sv.state.amplitude(1) - qcc_core::C64::new(1.0, 0.0)).norm() < 1e-12);
+    assert!(stabilizer_state_matches(&st.state, &sv.state, 1e-9).unwrap());
+}
+
+#[test]
+fn condition_holds_handles_wide_registers() {
+    let mut bits = vec![false; 70];
+    assert!(condition_holds(
+        &Condition {
+            offset: 0,
+            width: 70,
+            value: 0
+        },
+        &bits
+    ));
+    // A set bit above 63 can never match a u64 value.
+    bits[69] = true;
+    assert!(!condition_holds(
+        &Condition {
+            offset: 0,
+            width: 70,
+            value: 0
+        },
+        &bits
+    ));
+    bits[69] = false;
+    bits[65] = true;
+    bits[2] = true;
+    assert!(!condition_holds(
+        &Condition {
+            offset: 0,
+            width: 70,
+            value: 4
+        },
+        &bits
+    ));
+    bits[65] = false;
+    assert!(condition_holds(
+        &Condition {
+            offset: 0,
+            width: 70,
+            value: 4
+        },
+        &bits
+    ));
+    // Offset sub-registers.
+    assert!(condition_holds(
+        &Condition {
+            offset: 2,
+            width: 1,
+            value: 1
+        },
+        &bits
+    ));
+}
+
+#[test]
+fn unitary_matrix_rejects_conditionals() {
+    let mut c = Circuit::new(1, 1);
+    c.add_if(Condition {
+        offset: 0,
+        width: 1,
+        value: 0,
+    });
+    c.add_gate(GateKind::X, &[0], &[]);
+    c.add_end_if();
+    let err = unitary_matrix(&c).unwrap_err();
+    assert!(matches!(err, VerifyError::NonUnitary(op) if op == OpCode::IF));
 }
 
 #[test]

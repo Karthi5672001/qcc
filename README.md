@@ -2,16 +2,16 @@
 
 Rust workspace for a quantum compiler designed for large circuits (target: 10M gates, ~2 GB peak RAM, a few minutes on a laptop).
 
-## Status: M0 (foundations) and M1 (QASM frontend) complete
+## Status: M0, M1, and M1.5 complete
 
-- `qcc-core` — compact arena IR (`Circuit`) with gates, measurement, reset, and barrier; universal gate set + documented matrix conventions; validation; deterministic random circuit generation.
-- `qcc-sim` — dense statevector simulator (universal, with measurement/reset) and Aaronson–Gottesman stabilizer simulator (Clifford + measurement/reset).
+- `qcc-core` — compact arena IR (`Circuit`) with gates, measurement, reset, barrier, and classically guarded regions (`IF ... END_IF` + condition table, conditions on clbit ranges, little-endian); universal gate set + documented matrix conventions; validation; deterministic random circuit generation.
+- `qcc-sim` — dense statevector simulator (universal, with measurement/reset, classical-bit tracking, and `if` execution) and Aaronson–Gottesman stabilizer simulator (Clifford + measurement/reset + classical state); both skip guarded regions without consuming randomness.
 - `qcc-verify` — full-unitary equivalence up to global phase (small circuits) and stabilizer-vs-statevector state checking.
-- `qcc-parse` — streaming hand-written lexer; recursive-descent QASM 2 parser that lowers statements straight into `Circuit`; built-in `qelib1.inc` gate table with verified decompositions (`u1/u2/p/cy/ch/crz/ccx`); QASM 2 printer; round-trip, oracle, and fuzz-smoke tests.
+- `qcc-parse` — streaming hand-written lexer; recursive-descent QASM 2 parser that lowers statements straight into `Circuit`; built-in `qelib1.inc` gate table with verified decompositions (`u1/u2/p/cy/ch/crz/ccx`); user-defined `gate` declarations (parameterised, nested, broadcast, barrier in bodies; recursion rejected, depth capped); `opaque` declarations (accepted, calls rejected); `if (creg == N) op;` classical control; QASM 2 printer; round-trip, oracle, and fuzz-smoke tests.
 
 Nothing here is a wrapper around an existing quantum SDK: the IR, simulators, equivalence checks, lexer, parser, and printer are implemented in this workspace.
 
-M1 deferred to M1.5 (clear parse errors today): user-defined `gate` declarations, `opaque`, and classical `if (creg == N) op;`.
+Known QASM 2 printer limitation: an `if` region can be printed only when its condition covers the whole classical register `c` and it guards exactly one native gate, measure, or reset (QASM 2 cannot express anything else); otherwise `write_qasm` returns an `InvalidData` error.
 
 ## Design budgets (acceptance criteria)
 
@@ -65,4 +65,4 @@ cargo bench -p qcc-parse --bench parse_scale   # QASM file → Circuit at 1M, 5M
 
 ## Roadmap (high level)
 
-M0 oracle + IR ✓ → M1 QASM frontend ✓ (M1.5: `if`, user-defined gates) → M2 pass engine (plan/commit, deterministic parallel merge) → M3 synthesis → M4 targets + mapping/routing → M5 scheduling → M6 CLI/backends → M7 scale hardening → M8 logical QEC IR → M9 magic states + fault injection → M10 decoder interface → M11+ qLDPC, neutral-atom movement, distributed.
+M0 oracle + IR ✓ → M1 QASM frontend ✓ → M1.5 user gates, `opaque`, `if` ✓ → M2 pass engine (plan/commit, deterministic parallel merge) → M3 synthesis → M4 targets + mapping/routing → M5 scheduling → M6 CLI/backends → M7 scale hardening → M8 logical QEC IR → M9 magic states + fault injection → M10 decoder interface → M11+ qLDPC, neutral-atom movement, distributed.
