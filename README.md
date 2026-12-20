@@ -2,7 +2,7 @@
 
 Rust workspace for a quantum compiler designed for large circuits (target: 10M gates, ~2 GB peak RAM, a few minutes on a laptop).
 
-## Status: M0, M1, M1.5, M2, and M3 complete
+## Status: M0, M1, M1.5, M2, M3, and M4 complete
 
 - `qcc-core` — compact arena IR (`Circuit`) with gates, measurement, reset, barrier, and classically guarded regions (`IF ... END_IF` + condition table, conditions on clbit ranges, little-endian); universal gate set + documented matrix conventions; validation; deterministic random circuit generation.
 - `qcc-sim` — dense statevector simulator (universal, with measurement/reset, classical-bit tracking, and `if` execution) and Aaronson–Gottesman stabilizer simulator (Clifford + measurement/reset + classical state); both skip guarded regions without consuming randomness.
@@ -11,6 +11,7 @@ Rust workspace for a quantum compiler designed for large circuits (target: 10M g
 - `qcc-pass` — `prepare → plan → commit` pass trait, `Arc` analysis cache with invalidation, sparse deterministic `RewritePlan` (rebuild apply), per-wire adjacency index `WireIndex` (disjoint-gate commutation, fences at barriers/measure/reset and guarded regions), gate-depth metric, and an order-preserving parallel map (rayon behind the `parallel` feature: parallel planning is byte-identical to serial).
 - `qcc-opt` — peephole pipeline: `Fuse1q` (maximal single-qubit chains → one `U3` or nothing, ZYZ extraction) and `CancelPairs` (adjacent self-inverse `cx`/`cz`/`swap`), iterated to fixpoint; guarded regions are never touched; oracle-verified and idempotent.
 - `qcc-synth` — self-built dense linear algebra (cyclic real-symmetric Jacobi, Hermitian eigendecomposition via a real embedding, one-sided Jacobi SVD, cosine-sine decomposition, unitary diagonalisation); single-qubit ZYZ/`U3` extraction; KAK two-qubit synthesis with the optimal 0–3 CX count; Quantum Shannon Decomposition for arbitrary `n`-qubit unitaries (CSD + multiplexor demultiplexing + Gray-code multiplexed rotations, with KAK as the two-qubit base case); native-basis lowering to `{U3 | Rz+Ry | Rz+Rx} × {Cx | Cz}` preserving measurements, resets, barriers, and `IF ... END_IF` regions; all oracle-verified.
+- `qcc-target` — M4 target layer: generic undirected coupling graph (`CouplingMap`: custom edges plus line, ring, grid, star, complete presets); injective `Layout` with trivial, deterministic greedy interaction-based, or fixed initial placement; deterministic shortest-path routing that inserts physical SWAPs on coupling edges and preserves measurements, resets, barriers, and classically guarded regions (conditional SWAPs are undone inside each guard so the post-region layout is branch-independent); `Target` (coupling graph + native basis) with compliance checking; `transpile` = layout → route → native-basis lowering, plus dynamic/unitary oracle tests.
 
 Nothing here is a wrapper around an existing quantum SDK: the IR, simulators, equivalence checks, lexer, parser, printer, and synthesis linear algebra are implemented in this workspace.
 
@@ -67,6 +68,14 @@ M3 (release build, Apple Silicon):
 | Random 5q unitary, QSD + KAK base | 1.66 ms, 1522 ops, 738 CX |
 | Random 2q–4q synthesis accuracy | max error ~1e-15 to 1e-12 (oracle-checked) |
 
+M4 (release build, Apple Silicon, random circuits on `{Rz,Ry,Cx}` targets, greedy layout):
+
+| Workload | Result |
+|----------|--------|
+| Transpile 10k gates, 16q line | 2.2 ms, 16 248 SWAPs, 69 545 output gates |
+| Transpile 10k gates, 4×4 grid | 1.5 ms, 5 671 SWAPs, 37 814 output gates |
+| Transpile 10k gates, 64q line | 19.8 ms, 72 681 SWAPs, 238 844 output gates |
+
 ## Matrix conventions
 
 - Qubit `q` is bit `q` of the basis-state index (little-endian in the simulator).
@@ -89,4 +98,4 @@ cargo bench -p qcc-opt --bench peephole_scale  # peephole optimizer at 1M, 5M, 1
 
 ## Roadmap (high level)
 
-M0 oracle + IR ✓ → M1 QASM frontend ✓ → M1.5 user gates, `opaque`, `if` ✓ → M2 pass engine + peephole ✓ → M3 synthesis (1q/ZYZ, KAK 2q, QSD n-qubit, native lowering) ✓ → M4 targets + mapping/routing → M5 scheduling → M6 CLI/backends (+ lossless JSON/binary output) → M7 scale hardening → M8 logical QEC IR (first-class logical ops) → M9 magic states + fault injection → M10 decoder interface → M11+ qLDPC, neutral-atom movement, distributed.
+M0 oracle + IR ✓ → M1 QASM frontend ✓ → M1.5 user gates, `opaque`, `if` ✓ → M2 pass engine + peephole ✓ → M3 synthesis (1q/ZYZ, KAK 2q, QSD n-qubit, native lowering) ✓ → M4 targets + mapping/routing ✓ → M5 scheduling → M6 CLI/backends (+ lossless JSON/binary output) → M7 scale hardening → M8 logical QEC IR (first-class logical ops) → M9 magic states + fault injection → M10 decoder interface → M11+ qLDPC, neutral-atom movement, distributed.

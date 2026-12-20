@@ -1,0 +1,17 @@
+[package]
+name = "qcc-target"
+description = "Target architectures, layout mapping, and routing for the qcc compiler"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+qcc-core = { path = "../qcc-core" }
+qcc-synth = { path = "../qcc-synth" }
+
+[dev-dependencies]
+qcc-sim = { path = "../qcc-sim" }
+qcc-verify = { path = "../qcc-verify" }
+rand.workspace = true
+rand_chacha.workspace = true

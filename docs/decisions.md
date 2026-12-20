@@ -107,3 +107,32 @@ blocks) must cross this boundary in one place and test with
 `qcc_verify::unitary_matrix`. `qcc-synth` must stay free of external quantum
 SDK and external linear-algebra dependencies; native-basis lowering is separate
 from synthesis so the same unitary block can target different hardware bases.
+
+## D8. Targets own coupling + native basis; routing restores layout around guarded regions
+
+**Decision.** `qcc-target` represents a hardware target as an undirected
+`CouplingMap` plus a `qcc_synth::NativeBasis`. `transpile` runs three stages in
+order: initial layout (`Trivial`, deterministic `Greedy`, or `Fixed`), routing
+(`route`: deterministic BFS shortest path; for a non-adjacent two-qubit gate
+the first logical operand is moved along the path by SWAPs on graph edges
+until the operands are adjacent), then native-basis lowering. Measurements,
+resets, and barriers map to the current physical location of their logical
+qubits. Inside `if ... endif` regions, inserted SWAPs are conditional, so
+routing records the SWAPs made directly in that region (excluding nested
+regions, which restore themselves) and emits the same edge SWAPs in reverse
+order before `endif`. The physical layout after `endif` is therefore identical
+whether the branch executes or not.
+
+**Why.** Treating coupling and native gates as one target keeps transpilation
+correctness checkable with `Target::validate_circuit`. The reverse-SWAP guard
+rule is the minimal way to route arbitrary conditional two-qubit gates without
+changing the static layout seen by subsequent unconditional gates; it avoids
+restricting conditional regions to already-adjacent gates.
+
+**Obligations.** Routing SWAPs on edges remain valid when native lowering
+expands `swap` into `Cx`/`Cz` on the same pair. Future M5 scheduling must treat
+the conditional SWAPs as part of the guarded region, and M7 may replace the
+baseline shortest-path router with lookahead/SABRE-style routing behind the
+same `route`/`transpile` API and oracle tests. Disconnected interaction graphs
+fail explicitly with `MapError::NoRoute` rather than silently producing an
+invalid circuit.
