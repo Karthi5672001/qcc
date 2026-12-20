@@ -147,6 +147,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "qcc-synth"
+version = "0.1.0"
+dependencies = [
+ "num-complex",
+ "qcc-core",
+ "qcc-verify",
+ "rand",
+ "rand_chacha",
+]
+
+[[package]]
 name = "qcc-verify"
 version = "0.1.0"
 dependencies = [

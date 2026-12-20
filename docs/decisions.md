@@ -83,3 +83,27 @@ option for the legacy format.
 binary) as the primary output for dynamic and QEC circuits; keep QASM 2 as a
 convenience format for static and simple dynamic programs. Do not invest in
 stretching QASM 2.
+
+## D7. Synthesis accepts simulator/little-endian matrices; internals use kron ordering
+
+**Decision.** The public `qcc-synth` entry points (`synthesize_unitary`,
+`synthesize_to_circuit`) accept a row-major `2^n x 2^n` matrix in the
+simulator's little-endian convention relative to the `qubits` slice:
+`qubits[0]` is the least significant basis bit (matching
+`qcc_verify::unitary_matrix`). Synthesis bit-reverses rows and columns at the
+boundary into the kron convention used by `qcc_core::gate_matrix` (logical qubit
+0 is the MSB), runs KAK for two qubits and Quantum Shannon Decomposition with a
+KAK base case for larger blocks, and emits logical qubit `l` onto physical
+`qubits[l]`. The lower-level `kak_decompose` documents and uses the kron
+convention directly.
+
+**Why.** Callers can take a matrix straight from the verification oracle and
+get a circuit back without silently transposing qubit order. KAK is optimal in
+CX count for every two-qubit block; QSD gives a self-contained recursive
+`n`-qubit construction built only on the in-crate linear algebra.
+
+**Obligations.** Future synthesis seams (M4 target-aware resynthesis, M8 logical
+blocks) must cross this boundary in one place and test with
+`qcc_verify::unitary_matrix`. `qcc-synth` must stay free of external quantum
+SDK and external linear-algebra dependencies; native-basis lowering is separate
+from synthesis so the same unitary block can target different hardware bases.

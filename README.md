@@ -2,7 +2,7 @@
 
 Rust workspace for a quantum compiler designed for large circuits (target: 10M gates, ~2 GB peak RAM, a few minutes on a laptop).
 
-## Status: M0, M1, M1.5, and M2 complete
+## Status: M0, M1, M1.5, M2, and M3 complete
 
 - `qcc-core` — compact arena IR (`Circuit`) with gates, measurement, reset, barrier, and classically guarded regions (`IF ... END_IF` + condition table, conditions on clbit ranges, little-endian); universal gate set + documented matrix conventions; validation; deterministic random circuit generation.
 - `qcc-sim` — dense statevector simulator (universal, with measurement/reset, classical-bit tracking, and `if` execution) and Aaronson–Gottesman stabilizer simulator (Clifford + measurement/reset + classical state); both skip guarded regions without consuming randomness.
@@ -10,8 +10,9 @@ Rust workspace for a quantum compiler designed for large circuits (target: 10M g
 - `qcc-parse` — streaming hand-written lexer; recursive-descent QASM 2 parser that lowers statements straight into `Circuit`; built-in `qelib1.inc` gate table with verified decompositions (`u1/u2/p/cy/ch/crz/ccx`); user-defined `gate` declarations (parameterised, nested, broadcast, barrier in bodies; recursion rejected, depth and expansion size capped); `opaque` declarations (accepted, calls rejected); `if (creg == N) op;` classical control; QASM 2 printer; round-trip, oracle, and fuzz-smoke tests.
 - `qcc-pass` — `prepare → plan → commit` pass trait, `Arc` analysis cache with invalidation, sparse deterministic `RewritePlan` (rebuild apply), per-wire adjacency index `WireIndex` (disjoint-gate commutation, fences at barriers/measure/reset and guarded regions), gate-depth metric, and an order-preserving parallel map (rayon behind the `parallel` feature: parallel planning is byte-identical to serial).
 - `qcc-opt` — peephole pipeline: `Fuse1q` (maximal single-qubit chains → one `U3` or nothing, ZYZ extraction) and `CancelPairs` (adjacent self-inverse `cx`/`cz`/`swap`), iterated to fixpoint; guarded regions are never touched; oracle-verified and idempotent.
+- `qcc-synth` — self-built dense linear algebra (cyclic real-symmetric Jacobi, Hermitian eigendecomposition via a real embedding, one-sided Jacobi SVD, cosine-sine decomposition, unitary diagonalisation); single-qubit ZYZ/`U3` extraction; KAK two-qubit synthesis with the optimal 0–3 CX count; Quantum Shannon Decomposition for arbitrary `n`-qubit unitaries (CSD + multiplexor demultiplexing + Gray-code multiplexed rotations, with KAK as the two-qubit base case); native-basis lowering to `{U3 | Rz+Ry | Rz+Rx} × {Cx | Cz}` preserving measurements, resets, barriers, and `IF ... END_IF` regions; all oracle-verified.
 
-Nothing here is a wrapper around an existing quantum SDK: the IR, simulators, equivalence checks, lexer, parser, and printer are implemented in this workspace.
+Nothing here is a wrapper around an existing quantum SDK: the IR, simulators, equivalence checks, lexer, parser, printer, and synthesis linear algebra are implemented in this workspace.
 
 Known QASM 2 printer limitation: an `if` region can be printed only when its condition covers the whole classical register `c` and it guards exactly one native gate, measure, or reset (QASM 2 cannot express anything else); otherwise `write_qasm` returns an `InvalidData` error.
 
@@ -56,6 +57,16 @@ M2:
 |----------|--------|
 | Peephole, 10M gates (synthetic, highly cancellable) | 0.39 s serial (0.36 s with `--features parallel`), 10M → 2 nodes, 2 rounds |
 
+M3 (release build, Apple Silicon):
+
+| Workload | Result |
+|----------|--------|
+| Random 2q unitary, KAK synthesis | 0.004 ms, 10 ops, 3 CX (optimal) |
+| Random 3q unitary, QSD + KAK base | 0.034 ms, 70 ops, 30 CX |
+| Random 4q unitary, QSD + KAK base | 0.24 ms, 346 ops, 162 CX |
+| Random 5q unitary, QSD + KAK base | 1.66 ms, 1522 ops, 738 CX |
+| Random 2q–4q synthesis accuracy | max error ~1e-15 to 1e-12 (oracle-checked) |
+
 ## Matrix conventions
 
 - Qubit `q` is bit `q` of the basis-state index (little-endian in the simulator).
@@ -78,4 +89,4 @@ cargo bench -p qcc-opt --bench peephole_scale  # peephole optimizer at 1M, 5M, 1
 
 ## Roadmap (high level)
 
-M0 oracle + IR ✓ → M1 QASM frontend ✓ → M1.5 user gates, `opaque`, `if` ✓ → M2 pass engine + peephole ✓ → M3 synthesis → M4 targets + mapping/routing → M5 scheduling → M6 CLI/backends (+ lossless JSON/binary output) → M7 scale hardening → M8 logical QEC IR (first-class logical ops) → M9 magic states + fault injection → M10 decoder interface → M11+ qLDPC, neutral-atom movement, distributed.
+M0 oracle + IR ✓ → M1 QASM frontend ✓ → M1.5 user gates, `opaque`, `if` ✓ → M2 pass engine + peephole ✓ → M3 synthesis (1q/ZYZ, KAK 2q, QSD n-qubit, native lowering) ✓ → M4 targets + mapping/routing → M5 scheduling → M6 CLI/backends (+ lossless JSON/binary output) → M7 scale hardening → M8 logical QEC IR (first-class logical ops) → M9 magic states + fault injection → M10 decoder interface → M11+ qLDPC, neutral-atom movement, distributed.

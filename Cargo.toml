@@ -6,6 +6,7 @@ members = [
     "crates/qcc-parse",
     "crates/qcc-pass",
     "crates/qcc-sim",
+    "crates/qcc-synth",
     "crates/qcc-verify",
 ]
 

@@ -1,0 +1,16 @@
+[package]
+name = "qcc-synth"
+description = "Unitary synthesis for the qcc quantum compiler (1q, KAK 2q, QSD, native lowering)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+qcc-core = { path = "../qcc-core" }
+num-complex.workspace = true
+
+[dev-dependencies]
+qcc-verify = { path = "../qcc-verify" }
+rand.workspace = true
+rand_chacha.workspace = true
