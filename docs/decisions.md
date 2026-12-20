@@ -428,3 +428,35 @@ hyperedge or union-find/BP+OSD decoders, and repeated-round detection-event
 decoding. The partitioning equivalence test (concatenated module circuits equal
 the original when all gates are local) must be kept when extending the split
 rules.
+
+## D18. Decoder certificates are fixed-width records that label trust without changing corrections
+
+**Decision.** `qcc-certificate` (folder `crates/qcc_certificate`) implements the
+C1–C4 slice of the certificate-carrying decoder idea: a 48-byte little-endian
+hot record with explicit field offsets, an invariant checker (version, level,
+status, known flags, `primal_cost >= dual_bound` unless saturated/faulted,
+`Optimal` implies zero gap and a valid residual flag, confidence only at
+level 3+, latency within deadline unless `Timeout`), CRC-32 integrity checks
+over syndrome and correction, and fixed-point Q16.16/Q0.16 helpers. For codes
+with at most 9 qubits, all `4^n` Pauli errors are enumerated under an i.i.d.
+Pauli channel to obtain exact class probabilities, the ML class, and the margin;
+`CertifiedDecoder` wraps any `qcc_decode::Decoder` and returns
+`(correction, certificate)` where the correction is unchanged and the
+certificate records whether its class is the exact ML class.
+
+**Why.** This establishes the trust-record contract (`P(ω ∈ γ(c)) ≥ 1−α`)
+incrementally with an exact reference: on small codes the certificate can be
+checked against true ML probabilities instead of a heuristic. It also encodes
+the two discipline facts from the design: a valid residual does not imply the
+ML class, and weight-optimality does not imply class-optimality (a test
+deliberately returns a valid correction in the wrong class and the certificate
+flags `CLASS_AMBIGUOUS`).
+
+**Obligations.** Dual bounds from matching/LP (level 1), statistical
+reliability intervals (level 3), fault-event records (level 4), escalation
+policies with latency-tail constraints, streaming/window integration, FPGA
+interface work, and the composed budget experiment remain open. The open
+questions from the handoff (does a matching dual gap predict logical failure at
+useful AUC; is class-interval composition practical on BB codes; does the
+certificate fit the cycle budget; do decoder hardware faults matter; are
+reliability intervals non-vacuous) remain hypotheses with gates, not premises.

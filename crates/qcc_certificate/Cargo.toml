@@ -1,0 +1,12 @@
+[package]
+name = "qcc-certificate"
+description = "Certificate-carrying decoder records for qcc"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+qcc-core = { path = "../qcc-core" }
+qcc-decode = { path = "../qcc-decode" }
+qcc-qec = { path = "../qcc-qec" }
