@@ -136,3 +136,30 @@ baseline shortest-path router with lookahead/SABRE-style routing behind the
 same `route`/`transpile` API and oracle tests. Disconnected interaction graphs
 fail explicitly with `MapError::NoRoute` rather than silently producing an
 invalid circuit.
+
+## D9. Scheduler semantics: wire order + classical/guard constraints, synchronous barriers
+
+**Decision.** `qcc-sched` computes ASAP and ALAP start/end times over the
+existing circuit arena without rewriting it. A `TimingModel` gives per-gate-kind
+durations plus measurement and reset durations; barriers, `if`, and `endif`
+take zero time. Operations on a shared qubit are serialized in program order.
+Accesses to a clbit (a measurement write or an `if` condition read) are
+serialized in program order: a measurement makes its clbit available at its end
+time, and a condition evaluation waits for every condition clbit and marks
+those clbits read-through at that instant. A nested guard inherits the latest
+bound of all enclosing guards. A barrier on a set of qubits waits for every
+covered qubit and releases all of them at the same time; uncovered qubits are
+unaffected. ALAP latest starts are computed backward from the ASAP makespan,
+yielding non-negative slack for timed operations and barriers/`if` markers;
+`endif` markers are metadata and carry zero slack.
+
+**Why.** Using program-order wire/clbit serialization and conservative
+worst-case guard bounds keeps schedules valid for dynamic/QEC circuits without
+building an explicit dependency graph, so the scheduler stays O(circuit size)
+and reaches 10M nodes in under 0.1 s in release mode. Synchronous barriers
+respect the compiler-fence contract and match the M2 `WireIndex` fence model.
+
+**Obligations.** Any future pass that reorders operations across barriers or
+classical control must preserve these constraints; M6 output may serialize the
+schedule alongside the circuit, and M7 may add explicit dependency-graph or
+resource-constrained scheduling behind the same `Schedule`/`TimingModel` API.

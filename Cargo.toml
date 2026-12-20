@@ -5,6 +5,7 @@ members = [
     "crates/qcc-opt",
     "crates/qcc-parse",
     "crates/qcc-pass",
+    "crates/qcc-sched",
     "crates/qcc-sim",
     "crates/qcc-synth",
     "crates/qcc-target",

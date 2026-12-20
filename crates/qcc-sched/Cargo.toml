@@ -1,0 +1,18 @@
+[package]
+name = "qcc-sched"
+description = "Timing-aware ASAP/ALAP scheduling for the qcc compiler"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+qcc-core = { path = "../qcc-core" }
+
+[dev-dependencies]
+qcc-synth = { path = "../qcc-synth" }
+qcc-target = { path = "../qcc-target" }
+
+[[bench]]
+name = "schedule_scale"
+harness = false
