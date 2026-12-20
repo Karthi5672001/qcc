@@ -1,0 +1,102 @@
+# Certificate Agent Handoff
+
+**Purpose:** give an agent everything needed to continue the certificate-carrying decoder work in the qcc compiler without re-deriving it from session history.
+
+**Status:** the C1–C4 slice exists and is tested. Levels 1 (matching/LP dual bounds), 3 (statistical certificates in the record), 4 (fault-event records), escalation, streaming and FPGA work do **not** exist. Do not describe them as implemented.
+
+**Repo:** `/Users/karthi/qcc` (Rust workspace, `main` branch).
+**Crate:** `crates/qcc_certificate`, package name `qcc-certificate`.
+
+---
+
+## 1. Build and test
+
+```sh
+cd /Users/karthi/qcc
+cargo test -p qcc-certificate                 # 12 tests
+cargo test --workspace                       # 284 tests at handoff
+cargo clippy --workspace --all-targets --all-features -- -D warnings
+cargo fmt --all -- --check
+```
+
+Dependencies: `qcc-core`, `qcc-qec`, `qcc-decode`, and `rand` (regular); `rand_chacha` is a dev-dependency. There are no external decoder or linear-algebra crates.
+
+---
+
+## 2. What exists
+
+All paths relative to `crates/qcc_certificate/`.
+
+### `src/certificate.rs` — the 48-byte hot record
+
+- `Certificate` (`repr(C)`, exactly 48 bytes; `CERT_SIZE`): `version, level, status, decoder_id, flags u16, latency_cycles u16, block_id, round_id, primal_cost i32, dual_bound i32, class_margin i32, confidence u16, ess u16, model_id, syndrome_crc, correction_crc, parent_id`.
+- Explicit little-endian `to_le_bytes` / `from_le_bytes` (field offsets are asserted in tests; never use `transmute`).
+- Levels: `LEVEL_RESIDUAL..LEVEL_FAULT` (0–4). Statuses: `STATUS_UNVERIFIED, OK, OPTIMAL, BOUNDED, AMBIGUOUS, TIMEOUT, FAULT`.
+- Flags in `flags::*` (11 defined bits), `KNOWN_FLAGS`.
+- `Certificate::validate(deadline_cycles)` enforces: supported version; known level/status/flags; `primal_cost >= dual_bound` unless `GAP_SATURATED` or `STATUS_FAULT`; `STATUS_OPTIMAL` implies zero gap and `RESIDUAL_OK`; `confidence == 0` below level 3; `latency_cycles <= deadline` unless `STATUS_TIMEOUT`.
+- `Certificate::check_integrity(syndrome, correction)` checks the stored CRCs against `syndrome_crc` / `correction_crc`.
+- Fixed point: `q16_16` / `from_q16_16` (signed), `q0_16` / `from_q0_16` (unsigned, clamped to `[0,1]`). CRC-32 is the IEEE polynomial (`crc32`, known vector `"123456789" -> 0xCBF43926`).
+
+### `src/exact.rs` — exact class certification
+
+- `PauliChannel { p_x, p_y, p_z }` per qubit (i.i.d.), `validate`, `model_id` (CRC of the bit patterns).
+- `logical_class(code, error) -> u32`: bit `2j` set iff the error anticommutes with logical Z of qubit `j`; bit `2j+1` iff it anticommutes with logical X.
+- `exact_class_weights(code, syndrome, channel) -> ExactSummary`: enumerates all `4^n` Pauli errors (only for `n <= MAX_EXACT_QUBITS = 9`) and accumulates exact class probabilities. Returns `class_weights`, `best_class`, `second_class`, `margin = ln(P_best/P_second)`, and total syndrome probability.
+- `CertifiedDecoder<D: Decoder>`: wraps any `qcc_decode::Decoder`; `decode_certified(syndrome, deadline)` returns `(correction, certificate)` where the correction is unchanged and the certificate is level 2, `STATUS_OPTIMAL` if the correction's class is the exact ML class, otherwise `STATUS_AMBIGUOUS` with `CLASS_AMBIGUOUS`. `primal_cost = -ln P(correction class)`, `dual_bound = -ln P(best class)`.
+
+### `src/harness.rs` — certificate simulation
+
+- `sampled_interval_certificate(weights, samples, alpha, rng)`: multinomial draws plus Hoeffding intervals; `IntervalCertificate::covers`, `to_certificate(model_id)` (level 3 record with confidence, `ess`, width as margin).
+- `coverage_experiment(weights, samples, alpha, trials, rng) -> CoverageReport`: measures how often true class probabilities are covered; width shrinks with samples.
+- `record_fault_sweep(cert, syndrome, correction, deadline) -> FaultSweep`: flips bit 0 of every byte of the serialized record and classifies each as `FaultClass::Detected` or `Silent`. `silent_offsets()` reports the unprotected bytes. Known silent case: clearing `RESIDUAL_OK` on a non-optimal record.
+
+`src/lib.rs` re-exports the public API.
+
+### How correctness is established
+
+- Unit tests: byte layout and round-trip, every invariant violation, CRC corruption detection, fixed-point round-trips, exact distribution normalization and ML peak, a deliberately wrong-class decoder that is flagged, coverage/width/determinism, and fault-sweep classification.
+- The workspace oracle tests (`qcc-verify`) underpin the code constructions the certificate uses.
+
+---
+
+## 3. Conventions and invariants to preserve
+
+- The certificate **never changes the correction**. Escalation may, but the certificate only labels trust.
+- Syndrome bit `i` = 1 iff the error anticommutes with stabilizer generator `i` (same order as `qcc_qec::StabilizerCode`).
+- A valid residual (`H c = d`) does not imply the ML class, and weight-optimality does not imply class-optimality (degeneracy). Both are encoded in tests.
+- Class bits: `2j` = X-class of logical `j`, `2j+1` = Z-class.
+- Exact enumeration is capped at 9 qubits; keep the cap explicit.
+- Serialization is field-by-field little-endian; a schema change must bump `CERT_VERSION`.
+- Determinism: every stochastic API takes a seeded RNG.
+
+---
+
+## 4. What does *not* exist (do not claim otherwise)
+
+- Matching / LP dual bounds (level 1).
+- Statistical reliability intervals stored in the record (level 3) beyond the harness simulation.
+- The 32-byte fault-event record and fault classification (level 4).
+- Escalation ladder (`fast_decode -> dual -> escalate`) and latency-tail policy.
+- Streaming/window integration with `qcc-decode` or the `qcc` CLI.
+- FPGA/hardware interfaces, cycle-accurate certificate latency, composed budget experiments.
+
+Open questions that must stay hypotheses with gates, not premises: whether a matching dual gap predicts logical failure at useful AUC; whether class-interval composition is practical on BB codes; whether the certificate fits the cycle budget; whether decoder hardware faults matter at realistic upset rates; whether reliability intervals are non-vacuous.
+
+---
+
+## 5. Suggested next steps
+
+1. **Level 1 dual bound:** derive a lower bound from the matching relaxation of `qcc_decode::GreedyMatchingDecoder`'s graph (dual of the shortest-path LP), store it in `dual_bound`, and log gap distributions. Acceptance: dual <= primal, equality on provably optimal small instances.
+2. **Level 3 in the record:** move `sampled_interval_certificate` into a certificate with per-class intervals (extend the record with a side table keyed by `parent_id` if the 48 bytes cannot hold it), and calibrate coverage against exact ML.
+3. **Level 4 fault events:** implement the 32-byte fault-event record from the handoff and connect it to `record_fault_sweep`, with per-class counts and intervals over seeded replays.
+4. **Escalation experiment:** simulate `fast decode -> check gap -> escalate` on Steane/repetition and measure logical error at equal deadline versus a fixed schedule.
+5. Keep `docs/decisions.md` (D18) updated, and record negative results instead of deleting them.
+
+---
+
+## 6. Reporting rules
+
+- Label every claim **proved**, **statistical certificate with assumptions**, or **empirical calibration**.
+- Label hardware numbers **measured**, **synthesised**, or **modelled**.
+- Record negative results.
+- Compare baselines on identical syndromes with stated seeds and shot counts.
