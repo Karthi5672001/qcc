@@ -42,6 +42,10 @@ use std::path::Path;
 /// pathological declaration chains).
 const MAX_GATE_DEPTH: usize = 32;
 
+/// Maximum number of native nodes one call of a user-defined gate may expand
+/// to (guards against accidental or malicious memory blow-up at 10M-gate scale).
+const MAX_GATE_EXPANSION: usize = 1_000_000;
+
 /// Parse a standalone QASM parameter expression from `src`.
 ///
 /// The whole input must be exactly one expression; trailing tokens (including
@@ -169,6 +173,8 @@ struct UserGate {
     body: Vec<BodyOp>,
     /// Longest chain of nested user-gate calls starting at this gate.
     depth: usize,
+    /// Number of native nodes one call of this gate expands to.
+    expanded_len: usize,
 }
 
 /// Inline-expand a user-defined gate call into native operations.
@@ -667,10 +673,17 @@ impl<R: BufRead> Parser<R> {
         }
 
         let mut depth = 1usize;
+        let mut expanded_len = 0usize;
         for op in &body {
-            if let BodyCallee::User(inner) = op.callee {
-                depth = depth.max(self.gates[inner].depth.saturating_add(1));
-            }
+            let nodes = match op.callee {
+                BodyCallee::Barrier => 1,
+                BodyCallee::Builtin(b) => b.native_nodes(),
+                BodyCallee::User(inner) => {
+                    depth = depth.max(self.gates[inner].depth.saturating_add(1));
+                    self.gates[inner].expanded_len
+                }
+            };
+            expanded_len = expanded_len.saturating_add(nodes);
         }
         if depth > MAX_GATE_DEPTH {
             return Err(ParseError::new(
@@ -681,12 +694,22 @@ impl<R: BufRead> Parser<R> {
                 ),
             ));
         }
+        if expanded_len > MAX_GATE_EXPANSION {
+            return Err(ParseError::new(
+                name_span,
+                format!(
+                    "gate `{}` expands to more than {MAX_GATE_EXPANSION} operations per call",
+                    self.resolve_name(name)
+                ),
+            ));
+        }
         self.gates.push(UserGate {
             name,
             params,
             qargs,
             body,
             depth,
+            expanded_len,
         });
         Ok(())
     }

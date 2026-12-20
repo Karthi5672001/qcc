@@ -1,0 +1,85 @@
+# Design decisions
+
+Decisions that later milestones depend on. Each entry records the choice, why
+it was made, and the obligations it creates. Criteria, in priority order:
+(1) correctness and QEC, (2) compilation speed at large scale (10M gates,
+many qubits), (3) support for multiple architectures.
+
+## D1. Classical control is `IF ... END_IF` brackets plus a condition side-table
+
+**Decision.** `Circuit` stores conditionals as an `OpCode::IF` marker, the
+guarded nodes, and an `OpCode::END_IF` marker. `IF` nodes hold an index into
+`Circuit::conditions: Vec<Condition>`, where `Condition { offset, width, value }`
+describes a clbit range and the expected unsigned value. Regions can nest.
+
+**Why.** QASM `if` guards a whole quoted operation, which can lower to many
+nodes (broadcast, alias or user-gate expansion). Brackets represent that extent
+explicitly and validate pairing; they add zero bytes per node when unused and
+emit naturally in the streaming parser. Per-node condition fields break the
+memory budget; body-length fields need patching after emission.
+
+**Obligations.** Every pass that rewrites nodes must respect guard boundaries
+(see D4/D6 and `WireIndex` in `qcc-pass`). Conditions generalize to richer
+classical expressions and nested blocks for QASM 3 / dynamic circuits.
+
+## D2. Classical register values are little-endian (`c[0]` = least significant bit)
+
+**Decision.** The integer value of a register is `sum(c[i] * 2^i)`.
+
+**Why.** Matches QASM 2, Qiskit, and the IR's own qubit/clbit indexing (index
+`i` has weight `2^i` in the statevector). One shared implementation,
+`qcc_sim::condition_holds`, is used by both simulators.
+
+**Obligations.** Any hardware format with MSB-first bit numbering converts at
+the target boundary, never in the IR.
+
+## D3. Condition values that do not fit the register are rejected
+
+**Decision.** `if (c == N)` is a compile error when `N >= 2^width` (for
+`width < 64`).
+
+**Why.** Such a branch can never execute; failing at the exact token is better
+than silently emitting dead code. Correctness-first.
+
+## D4. User-defined QASM 2 gates are inlined at call sites
+
+**Decision.** `gate` declarations are macros: every call expands to native gates
+(and `barrier`s) at lowering. Bodies may call built-ins and earlier-declared
+gates only (recursion is impossible by construction). Nesting depth is capped
+at 32 and the expansion size of one call at 1,000,000 native nodes.
+
+**Why.** QASM 2 defines gates as macros. Inlining keeps the IR free of
+call/return semantics. Depth and size caps keep pathological declarations from
+overflowing the stack or memory.
+
+**Obligations.** QEC-level logical operations and protocols must be
+**first-class IR operations**, never inlined QASM macros (see D5/D6). Gate
+reuse at the target level (calibrations, pulse templates) belongs in the
+target layer (M4).
+
+## D5. `opaque` declarations parse, calls are rejected
+
+**Decision.** `opaque name(params) qargs;` is accepted. Any call (top level,
+inside a gate body, or under `if`) is an error: there is no body to lower.
+
+**Why.** Silently dropping an operation would produce a wrong circuit. The
+declaration table is the natural hook for hardware-specific gates.
+
+**Obligation (M4).** Target backends may bind opaque names to device-native
+operations or calibrations; until then, calls fail at the call site.
+
+## D6. The QASM 2 printer is strict; lossless output is the primary path
+
+**Decision.** `write_qasm` prints an `if` region only when QASM 2 can express
+it: condition covers the whole flattened register `c` and the region is exactly
+one native gate, measure, or reset. Everything else returns
+`io::ErrorKind::InvalidData`.
+
+**Why.** Emitting several `if` lines changes semantics (the condition would be
+re-evaluated between nodes). Refusing is the only correctness-preserving
+option for the legacy format.
+
+**Obligation (M6).** Add a lossless machine-readable serialization (JSON or
+binary) as the primary output for dynamic and QEC circuits; keep QASM 2 as a
+convenience format for static and simple dynamic programs. Do not invest in
+stretching QASM 2.

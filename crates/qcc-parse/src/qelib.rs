@@ -97,6 +97,21 @@ impl Builtin {
         }
     }
 
+    /// Number of native IR nodes emitted by one call of this gate.
+    ///
+    /// This depends only on the gate kind (never on parameter values), so it
+    /// can be used to bound the size of a user-gate expansion at declaration
+    /// time.
+    pub const fn native_nodes(self) -> usize {
+        match self {
+            Builtin::Native(_) => 1,
+            Builtin::U1 | Builtin::U2 | Builtin::P => 1,
+            Builtin::Cy | Builtin::Ch => 3,
+            Builtin::Crz => 2,
+            Builtin::Ccx => 15,
+        }
+    }
+
     /// Number of real parameters.
     pub fn num_params(self) -> u8 {
         match self {

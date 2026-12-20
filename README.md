@@ -13,6 +13,8 @@ Nothing here is a wrapper around an existing quantum SDK: the IR, simulators, eq
 
 Known QASM 2 printer limitation: an `if` region can be printed only when its condition covers the whole classical register `c` and it guards exactly one native gate, measure, or reset (QASM 2 cannot express anything else); otherwise `write_qasm` returns an `InvalidData` error.
 
+Design decisions and their forward obligations are recorded in [`docs/decisions.md`](docs/decisions.md).
+
 ## Design budgets (acceptance criteria)
 
 | Property | Budget | Where enforced |

@@ -354,6 +354,32 @@ fn deep_gate_chains_are_rejected() {
 }
 
 #[test]
+fn expansion_size_is_capped() {
+    // g_i calls g_{i-1} twice, so g_i expands to 2^i native nodes.
+    // 2^20 = 1,048,576 exceeds the 1,000,000-node cap, on line 2 + 20 = 22.
+    let mut src = String::from("OPENQASM 2.0;\ngate g0 a { h a; }\n");
+    for i in 1..=25 {
+        src.push_str(&format!("gate g{i} a {{ g{} a; g{} a; }}\n", i - 1, i - 1));
+    }
+    let e = err(&src);
+    assert_eq!(e.span, Span::new(22, 6));
+    assert!(
+        e.message.contains("expands to more"),
+        "message: {}",
+        e.message
+    );
+
+    // A bounded chain (2^10 nodes per call) is accepted.
+    let mut ok_src = String::from("OPENQASM 2.0;\ngate g0 a { h a; }\n");
+    for i in 1..=10 {
+        ok_src.push_str(&format!("gate g{i} a {{ g{} a; g{} a; }}\n", i - 1, i - 1));
+    }
+    ok_src.push_str("qreg q[1];\ng10 q[0];\n");
+    let c = parse_ok(&ok_src);
+    assert_eq!(c.len(), 1024);
+}
+
+#[test]
 fn opaque_declarations_parse_but_cannot_be_called() {
     // Declarations alone are accepted.
     parse_ok(&program("opaque blackbox(a, b) q0, q1;\nopaque plain q;\n"));
