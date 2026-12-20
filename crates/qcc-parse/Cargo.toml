@@ -7,6 +7,10 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+qcc-core = { path = "../qcc-core" }
+
+[dev-dependencies]
+qcc-verify = { path = "../qcc-verify" }
 
 [[bench]]
 name = "lexer_scale"

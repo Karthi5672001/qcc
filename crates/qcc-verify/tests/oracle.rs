@@ -311,6 +311,30 @@ fn random_circuits_with_inserted_identities_are_equivalent() {
 }
 
 #[test]
+fn barriers_are_semantically_transparent() {
+    use GateKind::*;
+
+    let mut a = c(2);
+    one(H, 0, &[], &mut a);
+    two(Cx, 0, 1, &[], &mut a);
+    let mut b = a.clone();
+    b.add_barrier(&[0, 1]);
+    assert_equiv(&a, &b, "barrier is transparent to the unitary");
+
+    // Both simulators skip barriers (and draw no randomness for them).
+    let mut m = Circuit::new(2, 2);
+    one(H, 0, &[], &mut m);
+    two(Cx, 0, 1, &[], &mut m);
+    m.add_barrier(&[0, 1]);
+    m.add_measure(0, 0);
+    m.add_measure(1, 1);
+    let sv = run_statevector(&m, &mut rng(0)).unwrap();
+    let st = run_stabilizer(&m, &mut rng(0)).unwrap();
+    assert_eq!(sv.outcomes, st.outcomes);
+    assert!(stabilizer_state_matches(&st.state, &sv.state, 1e-9).unwrap());
+}
+
+#[test]
 fn unitary_matrix_rejects_dynamic_circuits() {
     let mut a = Circuit::new(2, 1);
     a.add_measure(0, 0);

@@ -72,13 +72,14 @@ pub struct EquivReport {
     pub overlap: f64,
 }
 
-/// Build the full `2^n x 2^n` unitary matrix of a gate-only circuit, in the
-/// simulator's basis ordering (qubit 0 is the least significant bit).
+/// Build the full `2^n x 2^n` unitary matrix of a unitary circuit (gates and
+/// barriers), in the simulator's basis ordering (qubit 0 is the least
+/// significant bit). Barriers are no-ops here.
 pub fn unitary_matrix(circuit: &Circuit) -> Result<Vec<C64>, VerifyError> {
     if !circuit.is_unitary() {
         let op = circuit
             .iter()
-            .find(|n| n.op.as_gate().is_none())
+            .find(|n| n.op.as_gate().is_none() && !n.op.is_barrier())
             .map(|n| n.op)
             .unwrap_or(OpCode::RESET);
         return Err(VerifyError::NonUnitary(op));
@@ -96,7 +97,12 @@ pub fn unitary_matrix(circuit: &Circuit) -> Result<Vec<C64>, VerifyError> {
     for j in 0..dim {
         sv.set_basis_state(j);
         for node in circuit.iter() {
-            let g = node.op.as_gate().ok_or(VerifyError::NonUnitary(node.op))?;
+            let Some(g) = node.op.as_gate() else {
+                if node.op.is_barrier() {
+                    continue;
+                }
+                return Err(VerifyError::NonUnitary(node.op));
+            };
             sv.apply_gate(g, node.qubits, node.params)?;
         }
         for (i, a) in sv.amplitudes().iter().enumerate() {

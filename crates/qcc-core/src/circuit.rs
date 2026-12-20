@@ -21,11 +21,18 @@ pub struct NodeId(pub u32);
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct OpCode(pub(crate) u16);
 
+/// Maximum number of qubits a single `barrier` node can cover.
+///
+/// Wider barriers are split into chunks by the frontend.
+pub const MAX_BARRIER_QUBITS: usize = u16::MAX as usize;
+
 impl OpCode {
     /// `measure q -> c`; arguments are `[qubit, clbit]`.
     pub const MEASURE: OpCode = OpCode(0x0100);
     /// `reset q`; arguments are `[qubit]`.
     pub const RESET: OpCode = OpCode(0x0101);
+    /// `barrier q0, q1, ...`; arguments are the covered qubits (variable arity).
+    pub const BARRIER: OpCode = OpCode(0x0102);
 
     /// Opcode for a unitary gate.
     pub const fn gate(kind: GateKind) -> Self {
@@ -47,6 +54,19 @@ impl OpCode {
         self.0 == Self::RESET.0
     }
 
+    /// Whether this is a barrier.
+    pub const fn is_barrier(self) -> bool {
+        self.0 == Self::BARRIER.0
+    }
+
+    /// Number of real parameters for this opcode (derived, never stored).
+    pub fn num_params(self) -> u8 {
+        match self.as_gate() {
+            Some(g) => g.num_params(),
+            None => 0,
+        }
+    }
+
     /// Human-readable name.
     pub fn name(self) -> &'static str {
         if let Some(g) = self.as_gate() {
@@ -55,6 +75,8 @@ impl OpCode {
             "measure"
         } else if self.is_reset() {
             "reset"
+        } else if self.is_barrier() {
+            "barrier"
         } else {
             "invalid"
         }
@@ -62,11 +84,14 @@ impl OpCode {
 }
 
 /// One node of the arena. 12 bytes.
+///
+/// The number of parameters is derived from the opcode, so only a 16-bit
+/// arity needs to be stored (gates have arity 1–2; barriers may cover many
+/// qubits).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Node {
     op: u16,
-    arity: u8,
-    n_params: u8,
+    arity: u16,
     args_off: u32,
     params_off: u32,
 }
@@ -95,6 +120,11 @@ impl NodeRef<'_> {
     /// Whether this node is a reset.
     pub fn is_reset(&self) -> bool {
         self.op.is_reset()
+    }
+
+    /// Whether this node is a barrier.
+    pub fn is_barrier(&self) -> bool {
+        self.op.is_barrier()
     }
 }
 
@@ -258,8 +288,7 @@ impl Circuit {
         }
         self.push_node(
             OpCode::gate(kind),
-            kind.arity(),
-            kind.num_params(),
+            u16::from(kind.arity()),
             qubits,
             &[],
             params,
@@ -280,7 +309,7 @@ impl Circuit {
                 num_clbits: self.num_clbits,
             });
         }
-        self.push_node(OpCode::MEASURE, 1, 0, &[qubit], &[clbit], &[])
+        self.push_node(OpCode::MEASURE, 1, &[qubit], &[clbit], &[])
     }
 
     /// Append a measurement. See [`Circuit::try_add_measure`].
@@ -297,7 +326,7 @@ impl Circuit {
                 num_qubits: self.num_qubits,
             });
         }
-        self.push_node(OpCode::RESET, 1, 0, &[qubit], &[], &[])
+        self.push_node(OpCode::RESET, 1, &[qubit], &[], &[])
     }
 
     /// Append a reset. See [`Circuit::try_add_reset`].
@@ -306,11 +335,40 @@ impl Circuit {
             .unwrap_or_else(|e| panic!("invalid reset: {e}"))
     }
 
+    /// Append a barrier covering `qubits`.
+    ///
+    /// A barrier is a compiler fence: no optimisation or scheduling pass may
+    /// move operations across it on the covered qubits. It has no effect on
+    /// the simulated state. Duplicate qubits are allowed (and redundant).
+    ///
+    /// Barriers wider than [`MAX_BARRIER_QUBITS`] are rejected with
+    /// [`CircuitError::TooLarge`]; the frontend splits wider barriers into
+    /// chunks.
+    pub fn try_add_barrier(&mut self, qubits: &[u32]) -> Result<NodeId, CircuitError> {
+        if qubits.len() > MAX_BARRIER_QUBITS {
+            return Err(CircuitError::TooLarge);
+        }
+        for &q in qubits {
+            if q >= self.num_qubits {
+                return Err(CircuitError::QubitOutOfRange {
+                    qubit: q,
+                    num_qubits: self.num_qubits,
+                });
+            }
+        }
+        self.push_node(OpCode::BARRIER, qubits.len() as u16, qubits, &[], &[])
+    }
+
+    /// Append a barrier. See [`Circuit::try_add_barrier`].
+    pub fn add_barrier(&mut self, qubits: &[u32]) -> NodeId {
+        self.try_add_barrier(qubits)
+            .unwrap_or_else(|e| panic!("invalid barrier: {e}"))
+    }
+
     fn push_node(
         &mut self,
         op: OpCode,
-        arity: u8,
-        n_params: u8,
+        arity: u16,
         qubits: &[u32],
         clbits: &[u32],
         params: &[f64],
@@ -331,7 +389,6 @@ impl Circuit {
         self.nodes.push(Node {
             op: op.0,
             arity,
-            n_params,
             args_off,
             params_off,
         });
@@ -347,6 +404,7 @@ impl Circuit {
         let op = OpCode(n.op);
         let nq = n.arity as usize;
         let nc = usize::from(op.is_measure());
+        let np = op.num_params() as usize;
         let off = n.args_off as usize;
         let poff = n.params_off as usize;
         NodeRef {
@@ -354,7 +412,7 @@ impl Circuit {
             op,
             qubits: &self.args[off..off + nq],
             clbits: &self.args[off + nq..off + nq + nc],
-            params: &self.params[poff..poff + n.n_params as usize],
+            params: &self.params[poff..poff + np],
         }
     }
 
@@ -363,16 +421,19 @@ impl Circuit {
         (0..self.nodes.len() as u32).map(move |i| self.get(NodeId(i)))
     }
 
-    /// Whether every node is a unitary gate (no measurements or resets).
+    /// Whether the circuit has a unitary semantics: every node is a gate or a
+    /// barrier (barriers are no-ops for the represented unitary).
     pub fn is_unitary(&self) -> bool {
-        self.iter().all(|n| n.op.as_gate().is_some())
+        self.iter()
+            .all(|n| n.op.as_gate().is_some() || n.op.is_barrier())
     }
 
-    /// Whether every gate is Clifford. Measurements and resets are allowed.
+    /// Whether every gate is Clifford. Measurements, resets, and barriers are
+    /// allowed.
     pub fn is_clifford(&self) -> bool {
         self.iter().all(|n| match n.op.as_gate() {
             Some(g) => g.is_clifford(),
-            None => n.op.is_measure() || n.op.is_reset(),
+            None => n.op.is_measure() || n.op.is_reset() || n.op.is_barrier(),
         })
     }
 
@@ -380,27 +441,33 @@ impl Circuit {
     pub fn validate(&self) -> Result<(), CircuitError> {
         for (idx, n) in self.nodes.iter().enumerate() {
             let op = OpCode(n.op);
-            let (expected_arity, expected_params, expected_clbits) = if let Some(g) = op.as_gate() {
-                (g.arity(), g.num_params(), 0usize)
+            // (fixed arity, or variable, number of clbit arguments)
+            let (fixed_arity, n_clbits) = if let Some(g) = op.as_gate() {
+                (Some(u16::from(g.arity())), 0usize)
             } else if op.is_measure() {
-                (1, 0, 1usize)
+                (Some(1), 1)
             } else if op.is_reset() {
-                (1, 0, 0usize)
+                (Some(1), 0)
+            } else if op.is_barrier() {
+                (None, 0)
             } else {
                 return Err(CircuitError::InvalidOpcode(n.op));
             };
-            if n.arity != expected_arity || n.n_params != expected_params {
-                return Err(CircuitError::CorruptNode { node: idx });
+            if let Some(expected) = fixed_arity {
+                if n.arity != expected {
+                    return Err(CircuitError::CorruptNode { node: idx });
+                }
             }
+            let nq = n.arity as usize;
             let off = n.args_off as usize;
-            let n_args = expected_arity as usize + expected_clbits;
+            let n_args = nq + n_clbits;
             if off
                 .checked_add(n_args)
                 .is_none_or(|end| end > self.args.len())
             {
                 return Err(CircuitError::CorruptNode { node: idx });
             }
-            for &q in &self.args[off..off + expected_arity as usize] {
+            for &q in &self.args[off..off + nq] {
                 if q >= self.num_qubits {
                     return Err(CircuitError::QubitOutOfRange {
                         qubit: q,
@@ -408,7 +475,7 @@ impl Circuit {
                     });
                 }
             }
-            for &c in &self.args[off + expected_arity as usize..off + n_args] {
+            for &c in &self.args[off + nq..off + n_args] {
                 if c >= self.num_clbits {
                     return Err(CircuitError::ClbitOutOfRange {
                         clbit: c,
@@ -418,7 +485,7 @@ impl Circuit {
             }
             let poff = n.params_off as usize;
             if poff
-                .checked_add(n.n_params as usize)
+                .checked_add(op.num_params() as usize)
                 .is_none_or(|end| end > self.params.len())
             {
                 return Err(CircuitError::CorruptNode { node: idx });
@@ -468,6 +535,40 @@ mod tests {
         assert!(c.get(r).is_reset());
         assert!(!c.is_unitary());
         assert!(c.is_clifford());
+    }
+
+    #[test]
+    fn barrier_supports_many_qubits_and_validates() {
+        let mut c = Circuit::new(300, 0);
+        let qs: Vec<u32> = (0..300).collect();
+        let id = c.add_barrier(&qs);
+        c.validate().unwrap();
+        let n = c.get(id);
+        assert!(n.is_barrier());
+        assert_eq!(n.op, OpCode::BARRIER);
+        assert_eq!(n.qubits.len(), 300);
+        assert!(n.params.is_empty());
+        assert!(c.is_unitary());
+        assert!(c.is_clifford());
+
+        assert_eq!(
+            c.try_add_barrier(&[300]),
+            Err(CircuitError::QubitOutOfRange {
+                qubit: 300,
+                num_qubits: 300
+            })
+        );
+        let huge = vec![0u32; MAX_BARRIER_QUBITS + 1];
+        assert_eq!(c.try_add_barrier(&huge), Err(CircuitError::TooLarge));
+
+        // Barrier arguments occupy the argument pool like qubit operands.
+        let mut c2 = Circuit::new(4, 0);
+        c2.add_gate(H, &[0], &[]);
+        let b = c2.add_barrier(&[0, 2, 3]);
+        c2.add_gate(Cx, &[0, 1], &[]);
+        c2.validate().unwrap();
+        assert_eq!(c2.get(b).qubits, &[0, 2, 3]);
+        assert_eq!(c2.len(), 3);
     }
 
     #[test]

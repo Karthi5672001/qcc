@@ -409,6 +409,8 @@ pub fn run_stabilizer(
             });
         } else if node.op.is_reset() {
             state.reset(node.qubits[0], rng);
+        } else if node.op.is_barrier() {
+            // Compiler fence only; no effect on the simulated state.
         } else {
             return Err(SimError::UnsupportedOp(node.op));
         }

@@ -8,5 +8,5 @@ pub mod circuit;
 pub mod gate;
 pub mod random;
 
-pub use circuit::{Circuit, CircuitError, Node, NodeId, NodeRef, OpCode};
+pub use circuit::{Circuit, CircuitError, MAX_BARRIER_QUBITS, Node, NodeId, NodeRef, OpCode};
 pub use gate::{C64, GateKind, GateMatrix, gate_matrix};
