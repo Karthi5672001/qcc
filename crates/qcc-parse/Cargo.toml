@@ -1,0 +1,13 @@
+[package]
+name = "qcc-parse"
+description = "QASM frontend for the qcc quantum compiler"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+
+[[bench]]
+name = "lexer_scale"
+harness = false

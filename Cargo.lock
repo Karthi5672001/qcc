@@ -78,6 +78,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "qcc-parse"
+version = "0.1.0"
+
+[[package]]
 name = "qcc-sim"
 version = "0.1.0"
 dependencies = [

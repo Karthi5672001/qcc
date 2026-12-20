@@ -2,6 +2,7 @@
 resolver = "3"
 members = [
     "crates/qcc-core",
+    "crates/qcc-parse",
     "crates/qcc-sim",
     "crates/qcc-verify",
 ]
