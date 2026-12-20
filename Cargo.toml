@@ -1,0 +1,26 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/qcc-core",
+    "crates/qcc-sim",
+    "crates/qcc-verify",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+rust-version = "1.85"
+
+[workspace.dependencies]
+num-complex = "0.4"
+rand = "0.9"
+rand_chacha = "0.9"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+
+[profile.bench]
+lto = "thin"
+codegen-units = 1

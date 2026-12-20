@@ -1,0 +1,19 @@
+[package]
+name = "qcc-sim"
+description = "Statevector and stabilizer simulators used as correctness oracles"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+qcc-core = { path = "../qcc-core" }
+num-complex.workspace = true
+rand.workspace = true
+
+[dev-dependencies]
+rand_chacha.workspace = true
+
+[[bench]]
+name = "sim_scale"
+harness = false
