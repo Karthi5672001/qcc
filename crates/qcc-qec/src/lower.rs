@@ -96,6 +96,9 @@ pub fn scratch_clbits(logical: &LogicalCircuit, layout: &QecLayout) -> u32 {
             LKind::ResetZ | LKind::ResetX => 1,
             LKind::MeasureZ | LKind::MeasureX | LKind::MeasureY => 1,
             LKind::PauliProductMeasure => 1,
+            // Encoding the magic block, its injection measurement, and the
+            // teleportation measurement.
+            LKind::T | LKind::Tdg => code.x_stabilizers().len() as u32 + 2,
             _ => 0,
         })
         .sum()
@@ -278,18 +281,13 @@ impl Lowerer<'_> {
         (out_rows, out_pivots)
     }
 
-    fn prep_z(&mut self, logical: u32) -> Result<(), LowerError> {
+    /// Reset `block`'s data to `|0...0>` and project onto the code space by
+    /// measuring X stabilizers (Z stabilizers are already `+1`).
+    fn encode_zero(&mut self, block: usize) -> Result<(), LowerError> {
         let code = self.layout.code();
-        if code.k() != 1 {
-            return Err(LowerError::UnsupportedGate {
-                gate: LKind::PrepZ,
-                reason: "preparations are only supported for k = 1 codes",
-            });
-        }
         if !code.is_css() {
             return Err(LowerError::NotCss { op: "prepz" });
         }
-        let block = self.layout.block_of(logical);
         for q in 0..code.n() {
             self.out.add_reset(self.data(block, q));
         }
@@ -300,6 +298,18 @@ impl Lowerer<'_> {
             self.conditional_pauli(clbit, GateKind::Z, self.data(block, pivot))?;
         }
         Ok(())
+    }
+
+    fn prep_z(&mut self, logical: u32) -> Result<(), LowerError> {
+        let code = self.layout.code();
+        if code.k() != 1 {
+            return Err(LowerError::UnsupportedGate {
+                gate: LKind::PrepZ,
+                reason: "preparations are only supported for k = 1 codes",
+            });
+        }
+        let block = self.layout.block_of(logical);
+        self.encode_zero(block)
     }
 
     fn prep_x(&mut self, logical: u32) -> Result<(), LowerError> {
@@ -511,6 +521,122 @@ impl Lowerer<'_> {
         Ok(())
     }
 
+    /// Prepare the magic state `T|+_L>` (or `Tdg|+_L>`) in the scratch block.
+    ///
+    /// Injection: a physical ancilla is prepared in `|T>` (or `|T†>`), a
+    /// logical CNOT is applied from the ancilla onto the block (CNOTs over the
+    /// logical-X support), and the ancilla is measured in the X basis. The
+    /// block ends in the magic state, up to a logical Z correction when the
+    /// outcome is 1.
+    fn prepare_magic(&mut self, kind: LKind) -> Result<(), LowerError> {
+        let code = self.layout.code();
+        if code.k() != 1 {
+            return Err(LowerError::UnsupportedGate {
+                gate: kind,
+                reason: "magic-state injection is only supported for k = 1 codes",
+            });
+        }
+        let magic = self
+            .layout
+            .scratch_block(0)
+            .ok_or(LowerError::UnsupportedGate {
+                gate: kind,
+                reason: "T gates need a scratch block (QecLayout::with_scratch_blocks)",
+            })?;
+        if !code.supports_transversal(LKind::Z) {
+            return Err(LowerError::UnsupportedGate {
+                gate: kind,
+                reason: "magic-state injection needs a transversal logical Z correction",
+            });
+        }
+        self.encode_zero(magic)?;
+        let ancilla = self.layout.measure_ancilla(magic);
+        self.out.add_reset(ancilla);
+        self.out.add_gate(GateKind::H, &[ancilla], &[]);
+        match kind {
+            LKind::T => self.out.add_gate(GateKind::T, &[ancilla], &[]),
+            LKind::Tdg => self.out.add_gate(GateKind::Tdg, &[ancilla], &[]),
+            _ => unreachable!("not a magic-state gate"),
+        };
+        let logical_x = &code.logical_x()[0];
+        for q in 0..code.n() {
+            if logical_x.x(q) {
+                self.out
+                    .add_gate(GateKind::Cx, &[ancilla, self.data(magic, q)], &[]);
+            }
+        }
+        self.out.add_gate(GateKind::H, &[ancilla], &[]);
+        let clbit = self.alloc_clbit()?;
+        self.out.add_measure(ancilla, clbit);
+        self.out.add_reset(ancilla);
+        self.out.add_if(Condition {
+            offset: clbit,
+            width: 1,
+            value: 1,
+        });
+        // Logical Z correction on the magic block.
+        for q in 0..code.n() {
+            self.out.add_gate(GateKind::Z, &[self.data(magic, q)], &[]);
+        }
+        self.out.add_end_if();
+        Ok(())
+    }
+
+    /// Apply the logical S (or S†) correction used by T teleportation.
+    ///
+    /// For the k = 1 CSS codes here, `S^{⊗n} = S_L Z_L` (and likewise for
+    /// S†), verified by the lowering tests; appending a transversal Z gives
+    /// the exact logical correction.
+    fn logical_s_correction(&mut self, block: usize, dagger: bool) -> Result<(), LowerError> {
+        let code = self.layout.code();
+        let gate = if dagger { GateKind::Sdg } else { GateKind::S };
+        for q in 0..code.n() {
+            self.out.add_gate(gate, &[self.data(block, q)], &[]);
+        }
+        for q in 0..code.n() {
+            self.out.add_gate(GateKind::Z, &[self.data(block, q)], &[]);
+        }
+        Ok(())
+    }
+
+    /// Lower a logical `T`/`Tdg` by magic-state teleportation.
+    fn lower_t(&mut self, kind: LKind, logical: u32) -> Result<(), LowerError> {
+        let code = self.layout.code();
+        if code.k() != 1 {
+            return Err(LowerError::UnsupportedGate {
+                gate: kind,
+                reason: "T gates are only supported for k = 1 codes",
+            });
+        }
+        self.prepare_magic(kind)?;
+        let magic = self.layout.scratch_block(0).expect("prepare_magic checked");
+        let target = self.layout.block_of(logical);
+        // CNOT from the target block to the magic block.
+        for q in 0..code.n() {
+            self.out.add_gate(
+                GateKind::Cx,
+                &[self.data(target, q), self.data(magic, q)],
+                &[],
+            );
+        }
+        let clbit = self.alloc_clbit()?;
+        let z = code.logical_z()[0].clone();
+        self.measure_block_pauli(magic, &z, clbit)?;
+        self.out.add_if(Condition {
+            offset: clbit,
+            width: 1,
+            value: 1,
+        });
+        self.logical_s_correction(target, kind == LKind::Tdg)?;
+        self.out.add_end_if();
+        // The scratch block is consumed; return it to |0...0> so it can be
+        // reused and so the lowered circuit's ancilla blocks are clean.
+        for q in 0..code.n() {
+            self.out.add_reset(self.data(magic, q));
+        }
+        Ok(())
+    }
+
     fn lower_op(&mut self, op: &LOpRef<'_>) -> Result<(), LowerError> {
         match op.kind {
             LKind::Barrier => {
@@ -532,12 +658,7 @@ impl Lowerer<'_> {
             LKind::H | LKind::S | LKind::Sdg | LKind::X | LKind::Y | LKind::Z => {
                 self.transversal_single(op.kind, op.qubits[0])?
             }
-            LKind::T | LKind::Tdg => {
-                return Err(LowerError::UnsupportedGate {
-                    gate: op.kind,
-                    reason: "non-Clifford gates require magic-state injection (M9)",
-                });
-            }
+            LKind::T | LKind::Tdg => self.lower_t(op.kind, op.qubits[0])?,
             LKind::Cx | LKind::Cz | LKind::Swap => {
                 self.transversal_two(op.kind, op.qubits[0], op.qubits[1])?
             }

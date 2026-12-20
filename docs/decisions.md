@@ -274,3 +274,42 @@ added there. Surface-code/lattice-surgery layouts, non-CSS encoder synthesis,
 logical-gate corrections for `k > 1` blocks, and `S`/`Sdg` transversal support
 for codes where the naive implementation carries a logical Pauli correction
 are future extensions; `from_css` already accepts user-defined surface codes.
+
+## D13. Magic-state injection uses a physical `|T>` ancilla and logical teleportation; faults are sampled in-line
+
+**Decision.** `qcc-qec` lowers logical `T`/`Tdg` with a scratch code block
+(`QecLayout::with_scratch_blocks`) as follows. The scratch block is encoded in
+`|0_L>`; a physical ancilla is prepared in `|T>` (or `|T†>`) with a physical
+`H` + `T`; CNOTs from the ancilla onto the logical-X support of the block
+entangle it; measuring the ancilla in the X basis leaves the block in the
+magic state up to a logical-Z correction (applied when the outcome is 1). The
+`T` is then teleported into the target block with a transversal logical CNOT,
+a logical-Z measurement of the magic block, and a logical-S (or S†)
+correction. For the `k = 1` CSS codes here, the transversal `S^{⊗n}` equals
+`S_L Z_L` (verified by tests), so the correction emits `S` (or `Sdg`)
+followed by `Z` on every data qubit. The consumed scratch block is reset to
+`|0...0>`. This requires `k = 1`, a CSS code, and transversal logical `Z`.
+
+Fault injection is an in-line stochastic layer over the physical circuit:
+`NoiseModel` rates drive 1q/2q depolarizing, independent bit/phase flips,
+measurement-report inversion (the state still collapses to the true outcome),
+and post-reset X errors. `sample_faults` samples locations without simulating;
+`run_noisy` runs the statevector simulator with faults injected in execution
+order, honoring `if` guards (skipped regions receive no faults) and logging
+every fault. Zero rates consume no randomness, so zero-noise runs are exactly
+the clean simulator with the same seed.
+
+**Why.** A physical-ancilla injection circuit is the standard non-distilled
+magic-state source and fits the existing lowering machinery (the encoder,
+transversal CNOT/Z, and logical Pauli measurement are already verified). The
+in-line noise layer keeps fault locations faithful (especially measurement
+errors, which a gate-insertion model cannot represent) and needs no new IR
+opcodes.
+
+**Obligations.** Magic-state distillation/factories (e.g. Reed-Muller
+distillation), code deformation/lattice surgery, and a decoder-driven
+logical failure-rate harness belong to M10+; the current injection is not
+fault-tolerant (the physical `T` is a single-qubit non-Clifford gate on an
+ancilla). Surface-code layouts and `k > 1` magic-state schemes remain future
+work. Keep fault injection deterministic for a fixed seed and keep the
+zero-noise/clean equality tested when adding channels.

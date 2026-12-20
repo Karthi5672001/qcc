@@ -8,9 +8,8 @@ rust-version.workspace = true
 
 [dependencies]
 qcc-core = { path = "../qcc-core" }
+qcc-sim = { path = "../qcc-sim" }
+rand.workspace = true
 
 [dev-dependencies]
-qcc-sim = { path = "../qcc-sim" }
-qcc-verify = { path = "../qcc-verify" }
-rand.workspace = true
 rand_chacha.workspace = true

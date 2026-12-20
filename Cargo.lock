@@ -163,7 +163,6 @@ version = "0.1.0"
 dependencies = [
  "qcc-core",
  "qcc-sim",
- "qcc-verify",
  "rand",
  "rand_chacha",
 ]

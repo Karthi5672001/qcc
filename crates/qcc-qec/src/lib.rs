@@ -22,10 +22,14 @@ pub mod code;
 pub mod layout;
 pub mod logical;
 pub mod lower;
+pub mod noise;
 pub mod pauli;
 
 pub use code::{CodeError, StabilizerCode};
 pub use layout::{LayoutError, QecLayout};
 pub use logical::{LKind, LOp, LOpId, LOpRef, LogicalCircuit, LogicalError, PauliLabel};
 pub use lower::{LowerError, Lowered, lower, scratch_clbits};
+pub use noise::{
+    Fault, FaultKind, NoiseError, NoiseModel, NoisySimulation, run_noisy, sample_faults,
+};
 pub use pauli::{PauliError, PauliString};

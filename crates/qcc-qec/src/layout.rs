@@ -42,12 +42,23 @@ impl std::error::Error for LayoutError {}
 pub struct QecLayout {
     code: StabilizerCode,
     num_blocks: usize,
+    scratch_blocks: usize,
     block_stride: usize,
 }
 
 impl QecLayout {
     /// Allocate blocks for `num_logical` logical qubits encoded with `code`.
     pub fn new(code: StabilizerCode, num_logical: usize) -> Result<Self, LayoutError> {
+        Self::with_scratch_blocks(code, num_logical, 0)
+    }
+
+    /// Like [`QecLayout::new`], with `scratch_blocks` extra blocks reserved for
+    /// auxiliary encoded states (for example magic states used by `T` gates).
+    pub fn with_scratch_blocks(
+        code: StabilizerCode,
+        num_logical: usize,
+        scratch_blocks: usize,
+    ) -> Result<Self, LayoutError> {
         let k = code.k();
         if k == 0 || num_logical % k != 0 {
             return Err(LayoutError::LogicalCountNotMultipleOfK {
@@ -57,7 +68,10 @@ impl QecLayout {
         }
         let num_blocks = num_logical / k;
         let block_stride = code.n() + code.stabilizers().len() + 1;
-        let total = num_blocks
+        let total_blocks = num_blocks
+            .checked_add(scratch_blocks)
+            .ok_or(LayoutError::TooManyPhysicalQubits)?;
+        let total = total_blocks
             .checked_mul(block_stride)
             .ok_or(LayoutError::TooManyPhysicalQubits)?;
         if total > u32::MAX as usize {
@@ -66,6 +80,7 @@ impl QecLayout {
         Ok(Self {
             code,
             num_blocks,
+            scratch_blocks,
             block_stride,
         })
     }
@@ -75,9 +90,24 @@ impl QecLayout {
         &self.code
     }
 
-    /// Number of code blocks.
+    /// Number of code blocks holding logical qubits.
     pub fn num_blocks(&self) -> usize {
         self.num_blocks
+    }
+
+    /// Number of reserved scratch blocks.
+    pub fn scratch_blocks(&self) -> usize {
+        self.scratch_blocks
+    }
+
+    /// Total number of blocks (logical + scratch).
+    pub fn total_blocks(&self) -> usize {
+        self.num_blocks + self.scratch_blocks
+    }
+
+    /// The `idx`-th scratch block, if reserved.
+    pub fn scratch_block(&self, idx: usize) -> Option<usize> {
+        (idx < self.scratch_blocks).then_some(self.num_blocks + idx)
     }
 
     /// Number of logical qubits encoded.
@@ -92,7 +122,7 @@ impl QecLayout {
 
     /// Total physical qubits required.
     pub fn num_qubits(&self) -> u32 {
-        (self.num_blocks * self.block_stride) as u32
+        (self.total_blocks() * self.block_stride) as u32
     }
 
     /// Block holding logical qubit `logical`.
@@ -163,5 +193,13 @@ mod tests {
             QecLayout::new(code, 3),
             Err(LayoutError::LogicalCountNotMultipleOfK { logical: 3, k: 2 })
         );
+        let code = StabilizerCode::steane().unwrap();
+        let with_scratch = QecLayout::with_scratch_blocks(code, 1, 2).unwrap();
+        assert_eq!(with_scratch.total_blocks(), 3);
+        assert_eq!(with_scratch.scratch_blocks(), 2);
+        assert_eq!(with_scratch.scratch_block(0), Some(1));
+        assert_eq!(with_scratch.scratch_block(1), Some(2));
+        assert_eq!(with_scratch.scratch_block(2), None);
+        assert_eq!(with_scratch.num_qubits(), 3 * 14);
     }
 }

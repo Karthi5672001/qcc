@@ -64,6 +64,15 @@ fn mat_s() -> [[C64; 2]; 2] {
 fn mat_sdg() -> [[C64; 2]; 2] {
     [[c(1.0, 0.0), c(0.0, 0.0)], [c(0.0, 0.0), c(0.0, -1.0)]]
 }
+fn mat_t() -> [[C64; 2]; 2] {
+    let w = std::f64::consts::FRAC_1_SQRT_2;
+    [[c(1.0, 0.0), c(0.0, 0.0)], [c(0.0, 0.0), c(w, w)]]
+}
+fn mat_tdg() -> [[C64; 2]; 2] {
+    let w = std::f64::consts::FRAC_1_SQRT_2;
+    [[c(1.0, 0.0), c(0.0, 0.0)], [c(0.0, 0.0), c(w, -w)]]
+}
+
 fn mat_cx() -> [[C64; 4]; 4] {
     let z = c(0.0, 0.0);
     let o = c(1.0, 0.0);
@@ -262,6 +271,8 @@ fn apply_gate(state: &mut [C64], n: usize, kind: LKind, q: usize) {
         LKind::X => apply_1q(state, q, mat_x()),
         LKind::Y => apply_1q(state, q, mat_y()),
         LKind::Z => apply_1q(state, q, mat_z()),
+        LKind::T => apply_1q(state, q, mat_t()),
+        LKind::Tdg => apply_1q(state, q, mat_tdg()),
         _ => unreachable!("not a single-qubit gate"),
     }
 }
@@ -439,7 +450,7 @@ fn run_logical(logical: &LogicalCircuit, rng: &mut ChaCha8Rng) -> LogicalRun {
                 outcomes.push((clbit, m));
             }
             LKind::Barrier => {}
-            LKind::T | LKind::Tdg => unreachable!("tests do not use T gates"),
+            LKind::T | LKind::Tdg => apply_gate(&mut state, n, op.kind, op.qubits[0] as usize),
             LKind::If | LKind::EndIf => unreachable!("handled above"),
         }
     }
@@ -451,6 +462,10 @@ fn run_logical(logical: &LogicalCircuit, rng: &mut ChaCha8Rng) -> LogicalRun {
 
 fn check_program(code: StabilizerCode, num_logical: usize, logical: &LogicalCircuit, seed: u64) {
     let layout = QecLayout::new(code, num_logical).unwrap();
+    check_program_with_layout(layout, logical, seed);
+}
+
+fn check_program_with_layout(layout: QecLayout, logical: &LogicalCircuit, seed: u64) {
     let lowered = lower(logical, &layout).expect("lowering succeeds");
     lowered.circuit.validate().unwrap();
 
@@ -644,7 +659,7 @@ fn rejects_t_gates_and_non_css_preparations() {
     p.add_gate(LKind::T, 0).unwrap();
     let err = lower(&p, &layout).unwrap_err();
     assert!(matches!(err, LowerError::UnsupportedGate { .. }));
-    assert!(err.to_string().contains("magic-state"));
+    assert!(err.to_string().contains("scratch block"));
 
     // Non-CSS [[5,1,3]] code: preparation is rejected but logging is clean.
     let stabs = ["XZZXI", "IXZZX", "XIXZZ", "ZXIXZ"];
@@ -772,4 +787,49 @@ fn pauli_product_measurement_across_two_blocks() {
     p.measure_pauli(&[(0, PauliLabel::X), (1, PauliLabel::X)], 0)
         .unwrap();
     check_program(code, 2, &p, 13);
+}
+
+#[test]
+fn t_lowering_on_steane_builds_a_valid_circuit() {
+    // Full dense simulation of two Steane blocks (28 qubits) is infeasible;
+    // the repetition-code test below checks the T semantics end to end.
+    let code = StabilizerCode::steane().unwrap();
+    let layout = QecLayout::with_scratch_blocks(code, 1, 1).unwrap();
+    let mut p = LogicalCircuit::new(1, 0);
+    p.prep_z(0).unwrap();
+    p.add_gate(LKind::H, 0).unwrap();
+    p.add_gate(LKind::T, 0).unwrap();
+    p.add_gate(LKind::Tdg, 0).unwrap();
+    let lowered = lower(&p, &layout).unwrap();
+    lowered.circuit.validate().unwrap();
+    let physical_t = lowered
+        .circuit
+        .iter()
+        .filter(|node| {
+            matches!(
+                node.op.as_gate(),
+                Some(qcc_core::GateKind::T | qcc_core::GateKind::Tdg)
+            )
+        })
+        .count();
+    assert_eq!(physical_t, 2, "each logical T injects one physical T");
+}
+
+#[test]
+fn t_matches_logical_gates_on_repetition() {
+    let code = StabilizerCode::repetition(3).unwrap();
+    let layout = QecLayout::with_scratch_blocks(code, 1, 1).unwrap();
+    for (sequence, seed) in [
+        (vec![LKind::T], 41u64),
+        (vec![LKind::Tdg], 42),
+        (vec![LKind::T, LKind::T], 43),
+        (vec![LKind::T, LKind::T, LKind::T, LKind::T], 44),
+    ] {
+        let mut p = LogicalCircuit::new(1, 0);
+        p.prep_x(0).unwrap();
+        for gate in &sequence {
+            p.add_gate(*gate, 0).unwrap();
+        }
+        check_program_with_layout(layout.clone(), &p, seed);
+    }
 }
