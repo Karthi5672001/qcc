@@ -1,0 +1,24 @@
+[package]
+name = "qcc-opt"
+description = "Optimization passes for the qcc compiler"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+qcc-core = { path = "../qcc-core" }
+qcc-pass = { path = "../qcc-pass" }
+num-complex.workspace = true
+
+[dev-dependencies]
+qcc-verify = { path = "../qcc-verify" }
+rayon.workspace = true
+
+[features]
+default = []
+parallel = ["qcc-pass/parallel"]
+
+[[bench]]
+name = "peephole_scale"
+harness = false

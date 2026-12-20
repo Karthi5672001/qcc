@@ -2,7 +2,9 @@
 resolver = "3"
 members = [
     "crates/qcc-core",
+    "crates/qcc-opt",
     "crates/qcc-parse",
+    "crates/qcc-pass",
     "crates/qcc-sim",
     "crates/qcc-verify",
 ]
@@ -17,6 +19,7 @@ rust-version = "1.85"
 num-complex = "0.4"
 rand = "0.9"
 rand_chacha = "0.9"
+rayon = "1"
 
 [profile.release]
 lto = "thin"

@@ -2,12 +2,14 @@
 
 Rust workspace for a quantum compiler designed for large circuits (target: 10M gates, ~2 GB peak RAM, a few minutes on a laptop).
 
-## Status: M0, M1, and M1.5 complete
+## Status: M0, M1, M1.5, and M2 complete
 
 - `qcc-core` — compact arena IR (`Circuit`) with gates, measurement, reset, barrier, and classically guarded regions (`IF ... END_IF` + condition table, conditions on clbit ranges, little-endian); universal gate set + documented matrix conventions; validation; deterministic random circuit generation.
 - `qcc-sim` — dense statevector simulator (universal, with measurement/reset, classical-bit tracking, and `if` execution) and Aaronson–Gottesman stabilizer simulator (Clifford + measurement/reset + classical state); both skip guarded regions without consuming randomness.
 - `qcc-verify` — full-unitary equivalence up to global phase (small circuits) and stabilizer-vs-statevector state checking.
-- `qcc-parse` — streaming hand-written lexer; recursive-descent QASM 2 parser that lowers statements straight into `Circuit`; built-in `qelib1.inc` gate table with verified decompositions (`u1/u2/p/cy/ch/crz/ccx`); user-defined `gate` declarations (parameterised, nested, broadcast, barrier in bodies; recursion rejected, depth capped); `opaque` declarations (accepted, calls rejected); `if (creg == N) op;` classical control; QASM 2 printer; round-trip, oracle, and fuzz-smoke tests.
+- `qcc-parse` — streaming hand-written lexer; recursive-descent QASM 2 parser that lowers statements straight into `Circuit`; built-in `qelib1.inc` gate table with verified decompositions (`u1/u2/p/cy/ch/crz/ccx`); user-defined `gate` declarations (parameterised, nested, broadcast, barrier in bodies; recursion rejected, depth and expansion size capped); `opaque` declarations (accepted, calls rejected); `if (creg == N) op;` classical control; QASM 2 printer; round-trip, oracle, and fuzz-smoke tests.
+- `qcc-pass` — `prepare → plan → commit` pass trait, `Arc` analysis cache with invalidation, sparse deterministic `RewritePlan` (rebuild apply), per-wire adjacency index `WireIndex` (disjoint-gate commutation, fences at barriers/measure/reset and guarded regions), gate-depth metric, and an order-preserving parallel map (rayon behind the `parallel` feature: parallel planning is byte-identical to serial).
+- `qcc-opt` — peephole pipeline: `Fuse1q` (maximal single-qubit chains → one `U3` or nothing, ZYZ extraction) and `CancelPairs` (adjacent self-inverse `cx`/`cz`/`swap`), iterated to fixpoint; guarded regions are never touched; oracle-verified and idempotent.
 
 Nothing here is a wrapper around an existing quantum SDK: the IR, simulators, equivalence checks, lexer, parser, and printer are implemented in this workspace.
 
@@ -22,7 +24,8 @@ Design decisions and their forward obligations are recorded in [`docs/decisions.
 | IR memory | ≤ 64 B/gate (measured: ~25 B/gate for a mixed 1q/2q workload) | `qcc-core` test `memory_budget_under_64_bytes_per_gate`, `ir_scale` bench |
 | `Node` size | 12 bytes | `qcc-core` test `node_is_twelve_bytes` |
 | IR thread safety | `Circuit: Send + Sync`, no interior mutability | `qcc-core` test `circuit_is_send_sync` |
-| Pass determinism | parallel output byte-identical to serial | M2 (pass engine) |
+| Pass determinism | parallel output byte-identical to serial | `qcc-opt` `tests/parallel.rs` (`--features parallel`) |
+| Peephole, 10M gates | < 1 s single-threaded | `peephole_scale` bench |
 | QASM parse | 10M gates in < 5 s, < 1 GB peak | `parse_scale` bench, `tests/parser.rs` |
 | End-to-end scale | 10M gates, < 2 GB RSS, < 5 min | M6–M7 |
 
@@ -47,6 +50,12 @@ M1:
 | Parse 5M gates | 1.64 s, 119.2 MiB IR |
 | Parse 10M gates (`parse_file`, streaming) | 3.34 s, 238.4 MiB IR (25.0 B/gate), peak RSS ≈ 131 MiB (macOS may compress zero-heavy pages) |
 
+M2:
+
+| Workload | Result |
+|----------|--------|
+| Peephole, 10M gates (synthetic, highly cancellable) | 0.39 s serial (0.36 s with `--features parallel`), 10M → 2 nodes, 2 rounds |
+
 ## Matrix conventions
 
 - Qubit `q` is bit `q` of the basis-state index (little-endian in the simulator).
@@ -58,13 +67,15 @@ M1:
 
 ```sh
 cargo test --workspace                 # correctness oracles
-cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace --all-features  # + parallel planning determinism tests
+cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo bench -p qcc-core --bench ir_scale    # IR build/validate/bytes at 1M, 10M gates
 cargo bench -p qcc-sim --bench sim_scale    # statevector + stabilizer timings
 cargo bench -p qcc-parse --bench lexer_scale   # lexer throughput
 cargo bench -p qcc-parse --bench parse_scale   # QASM file → Circuit at 1M, 5M, 10M gates
+cargo bench -p qcc-opt --bench peephole_scale  # peephole optimizer at 1M, 5M, 10M gates
 ```
 
 ## Roadmap (high level)
 
-M0 oracle + IR ✓ → M1 QASM frontend ✓ → M1.5 user gates, `opaque`, `if` ✓ → M2 pass engine (plan/commit, deterministic parallel merge) → M3 synthesis → M4 targets + mapping/routing → M5 scheduling → M6 CLI/backends → M7 scale hardening → M8 logical QEC IR → M9 magic states + fault injection → M10 decoder interface → M11+ qLDPC, neutral-atom movement, distributed.
+M0 oracle + IR ✓ → M1 QASM frontend ✓ → M1.5 user gates, `opaque`, `if` ✓ → M2 pass engine + peephole ✓ → M3 synthesis → M4 targets + mapping/routing → M5 scheduling → M6 CLI/backends (+ lossless JSON/binary output) → M7 scale hardening → M8 logical QEC IR (first-class logical ops) → M9 magic states + fault injection → M10 decoder interface → M11+ qLDPC, neutral-atom movement, distributed.

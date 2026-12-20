@@ -1,0 +1,15 @@
+[package]
+name = "qcc-pass"
+description = "Pass manager, analyses, and rewrite plans for the qcc compiler"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+qcc-core = { path = "../qcc-core" }
+rayon = { workspace = true, optional = true }
+
+[features]
+default = []
+parallel = ["dep:rayon"]
