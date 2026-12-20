@@ -49,11 +49,29 @@ pub struct DecoderGraph {
     /// Adjacency: node -> (neighbour, data qubit). The boundary node is
     /// `num_checks`.
     adjacency: Vec<Vec<(u32, u32)>>,
+    /// Integer cost of each data qubit edge (1 for unweighted graphs).
+    costs: Vec<u32>,
 }
 
 impl DecoderGraph {
-    /// Build the graph for `error_type`.
+    /// Build the graph for `error_type` with unit edge costs.
     pub fn from_css(code: &StabilizerCode, error_type: ErrorType) -> Result<Self, DecodeError> {
+        Self::from_css_weighted(code, error_type, &vec![1; code.n()])
+    }
+
+    /// Build the graph for `error_type`, where `costs[q]` is the integer cost
+    /// of a fault on data qubit `q` (for example a rescaled
+    /// `-ln(p_q)`). Costs must be positive.
+    pub fn from_css_weighted(
+        code: &StabilizerCode,
+        error_type: ErrorType,
+        costs: &[u32],
+    ) -> Result<Self, DecodeError> {
+        if costs.len() != code.n() || costs.contains(&0) {
+            return Err(DecodeError::InvalidCode(
+                "edge costs must be positive and match the qubit count".to_string(),
+            ));
+        }
         if !code.is_css() {
             return Err(DecodeError::InvalidCode(
                 "graph decoding requires a CSS code".to_string(),
@@ -105,6 +123,7 @@ impl DecoderGraph {
             num_checks,
             syndrome_index,
             adjacency,
+            costs: costs.to_vec(),
         })
     }
 
@@ -155,7 +174,7 @@ impl DecoderGraph {
                 return Some((if node == boundary { None } else { Some(node) }, qubits));
             }
             for &(next, qubit) in &self.adjacency[node] {
-                let nd = d + 1;
+                let nd = d + self.costs[qubit as usize] as u64;
                 if nd < dist[next as usize] {
                     dist[next as usize] = nd;
                     prev[next as usize] = Some((node, qubit));
@@ -362,6 +381,35 @@ mod tests {
         .unwrap();
         assert!(matches!(
             GreedyMatchingDecoder::new(&five),
+            Err(DecodeError::InvalidCode(_))
+        ));
+    }
+
+    #[test]
+    fn weighted_costs_change_the_chosen_path() {
+        let code = StabilizerCode::repetition(3).unwrap();
+        // X on qubit 0: defect at check 0. Unit costs take the direct boundary
+        // edge (qubit 0). Making qubit 0 expensive routes through checks 1 and
+        // 2 instead, which still has the same syndrome.
+        let uniform = GreedyMatchingDecoder::new(&code).unwrap();
+        let mut err = PauliString::identity(3);
+        err.set_label(0, 'X').unwrap();
+        let syn = syndrome_of(&code, &err);
+        let plain = uniform.decode(&syn).unwrap();
+        assert_eq!(plain.label(0), 'X');
+
+        let weighted = DecoderGraph::from_css_weighted(&code, ErrorType::X, &[10, 1, 1]).unwrap();
+        let corr = weighted.decode_type(&syn).unwrap();
+        assert_eq!(syndrome_of(&code, &corr), syn);
+        assert_eq!(corr.label(0), 'I');
+        assert_eq!(corr.label(1), 'X');
+        assert_eq!(corr.label(2), 'X');
+        assert!(matches!(
+            DecoderGraph::from_css_weighted(&code, ErrorType::X, &[0, 1, 1]),
+            Err(DecodeError::InvalidCode(_))
+        ));
+        assert!(matches!(
+            DecoderGraph::from_css_weighted(&code, ErrorType::X, &[1, 1]),
             Err(DecodeError::InvalidCode(_))
         ));
     }

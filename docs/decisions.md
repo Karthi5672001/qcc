@@ -392,9 +392,13 @@ rather than a hypergraph.
 faults (verified for every single-qubit X/Z error on the [[18,2,3]] toric
 code). Hyperedge handling and optimal matching are separate concerns.
 
+**Decision (follow-up).** Edge costs are integer weights per data qubit
+(`DecoderGraph::from_css_weighted`, e.g. rescaled `-ln(p_q)`), summed by
+Dijkstra; the unweighted constructor uses unit costs. All costs must be
+positive.
+
 **Obligations.** Remaining M11+ work: hyperedge expansion (or union-find /
 belief-propagation+OSD decoders) to cover codes such as Steane and general
-qLDPC codes, weighted edges from a hardware error model, repeated-round
-detection-event decoding, neutral-atom movement (a new IR opcode with
+qLDPC codes, repeated-round detection-event decoding, neutral-atom movement (a new IR opcode with
 simulator/format support), and distributed/module partitioning. Keep the
 exact-syndrome invariant tested when adding decoders.
