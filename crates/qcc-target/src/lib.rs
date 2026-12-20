@@ -25,12 +25,14 @@
 //! branch executes or not.
 
 pub mod layout;
+pub mod partition;
 pub mod restore;
 pub mod route;
 pub mod target;
 pub mod topology;
 
 pub use layout::{Layout, LayoutStrategy, choose_layout};
+pub use partition::{ModuleMap, PartitionedCircuit, RemoteGate, partition};
 pub use restore::{RestoreResult, restore_layout, restore_layout_owned, restore_routed};
 pub use route::route;
 pub use target::{Target, TargetViolation};
@@ -62,6 +64,8 @@ pub enum MapError {
     Target(TargetViolation),
     /// Adding an operation to the output circuit failed.
     Circuit(CircuitError),
+    /// A module map is invalid or unsupported for this circuit.
+    InvalidModuleMap { reason: &'static str },
 }
 
 impl fmt::Display for MapError {
@@ -101,6 +105,7 @@ impl fmt::Display for MapError {
             MapError::UnbalancedConditional => write!(f, "unbalanced if/endif region"),
             MapError::Target(v) => write!(f, "target compliance error: {v}"),
             MapError::Circuit(e) => write!(f, "could not emit routed gate: {e}"),
+            MapError::InvalidModuleMap { reason } => write!(f, "invalid module map: {reason}"),
         }
     }
 }

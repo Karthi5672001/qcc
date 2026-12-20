@@ -402,3 +402,29 @@ belief-propagation+OSD decoders) to cover codes such as Steane and general
 qLDPC codes, repeated-round detection-event decoding, neutral-atom movement (a new IR opcode with
 simulator/format support), and distributed/module partitioning. Keep the
 exact-syndrome invariant tested when adding decoders.
+
+## D17. Distributed execution starts with module partitioning
+
+**Decision.** `qcc-target::partition` splits a physical circuit across
+modules described by a `ModuleMap` (contiguous split, explicit boundaries, or
+one module per connected component of a coupling graph). One- and two-qubit
+gates local to a module go to that module; cross-module two-qubit gates are
+recorded as `RemoteGate`s in program order and are *not* duplicated into
+either module; measurements and resets follow their qubit's module; barriers
+are split into per-module barriers over each module's subset. Classically
+guarded regions are rejected until distributed classical control is designed,
+and every module circuit keeps the full qubit/clbit space so it can be
+simulated independently.
+
+**Why.** Distributed execution needs an explicit notion of which operation
+stays local and which needs inter-module entanglement. Recording remote gates
+instead of silently duplicating them preserves semantics and gives the next
+stage (remote-gate scheduling / entanglement generation) an exact work list.
+
+**Obligations.** Remaining M11+ work: inter-module entanglement and remote-gate
+scheduling, a distributed classical-control model for guarded regions,
+neutral-atom movement (a new IR opcode with simulator/format support),
+hyperedge or union-find/BP+OSD decoders, and repeated-round detection-event
+decoding. The partitioning equivalence test (concatenated module circuits equal
+the original when all gates are local) must be kept when extending the split
+rules.
