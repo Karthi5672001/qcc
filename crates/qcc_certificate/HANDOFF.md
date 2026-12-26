@@ -2,7 +2,7 @@
 
 **Purpose:** give an agent everything needed to continue the certificate-carrying decoder work in the qcc compiler without re-deriving it from session history.
 
-**Status:** the C1–C4 slice exists and is tested. Certificate decode points are now wired through the compiler and simulators: a `DECODE` IR opcode with a `CertPolicy` side table, JSON and binary v2 formats, routing/lowering/scheduling support, a CLI `--certify` manifest, and `DecodeHandler` callbacks in the statevector, stabilizer and noisy runners (`docs/decisions.md` D19). A program-driven controller experiment lives in `tests/program_controller.rs`. Levels 1 (matching/LP dual bounds), 3 (statistical certificates from real estimates), 4 (fault-event records), production streaming and FPGA work do **not** exist. Do not describe them as implemented.
+**Status:** the C1–C4 slice exists and is tested. Certificate decode points are now wired through the compiler and simulators: a `DECODE` IR opcode with a `CertPolicy` side table, JSON and binary v2 formats, routing/lowering/scheduling support, a CLI `--certify` manifest, and `DecodeHandler` callbacks in the statevector, stabilizer and noisy runners (`docs/decisions.md` D19). Program-driven controller experiments live in `tests/program_controller.rs` (single-shot) and `tests/repeated_round.rs` (repeated-round memory with per-round decode points). Levels 1 (matching/LP dual bounds), 3 (statistical certificates from real estimates), 4 (fault-event records), production streaming and FPGA work do **not** exist. Do not describe them as implemented.
 
 **Repo:** `/Users/karthi/qcc` (Rust workspace, `main` branch).
 **Crate:** `crates/qcc_certificate`, package name `qcc-certificate`.
@@ -13,8 +13,8 @@
 
 ```sh
 cd /Users/karthi/qcc
-cargo test -p qcc-certificate                 # 23 tests (unit + controller + program_controller)
-cargo test --workspace --all-features        # 311 tests at handoff
+cargo test -p qcc-certificate                 # 31 tests (unit + controller + program_controller + repeated_round)
+cargo test --workspace --all-features        # 319 tests at handoff
 cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo fmt --all -- --check
 ```
@@ -62,6 +62,7 @@ All paths relative to `crates/qcc_certificate/`.
 
 - `tests/controller.rs`: host-loop segmented encode/readout experiment with `CertPolicy`-like enum (`AlwaysCommit`, `CertGated`, `AbortOnAmbiguous`, `DeadlineAware`), simulated latency cost, and a toy `decode`-node handler.
 - `tests/program_controller.rs`: program-driven loop on a hand-built three-qubit repetition memory circuit with a `decode` node; `CertController` implements `DecodeHandler`, calls `CertifiedDecoder`, reads status/gap, and commits, escalates or flags.
+- `tests/repeated_round.rs`: repeated-round memory experiment. Generic CSS Z-check syndrome-extraction circuit with one ancilla per check and a `decode` node per round; `RoundController` reconstructs the current syndrome as the cumulative XOR of `detection_events` over the round history, decodes with `CertifiedDecoder<GreedyMatchingDecoder>` (repetition) or `CertifiedDecoder<LookupDecoder>` (Steane), writes the modelled latency into `Certificate.latency_cycles`, and commits / escalates / aborts / flags `STATUS_TIMEOUT`. Covers GreedyMatchingDecoder through `CertifiedDecoder`, per-round latency, timeout and escalation, and a 1000-trial data-X-error suppression test.
 
 ### How correctness is established
 
@@ -88,7 +89,7 @@ All paths relative to `crates/qcc_certificate/`.
 - Matching / LP dual bounds (level 1).
 - Statistical reliability intervals stored in the record (level 3) beyond the harness simulation.
 - The 32-byte fault-event record and fault classification (level 4).
-- Production streaming / windowed multi-round decoding with ancilla-based syndrome extraction (the controller tests use a single code-capacity readout and a non-fault-tolerant repetition circuit).
+- Production streaming / windowed decoding; the repeated-round test uses idealised syndrome extraction (noiseless ancillas, data X errors only, X-only Pauli channel, no measurement errors or spacetime matching decoder).
 - Measured latency: `latency_cycles` in the controller tests is a deterministic cost model; `qcc-sched`'s `decode_duration` is modelled too.
 - FPGA/hardware interfaces, cycle-accurate certificate latency, composed budget experiments.
 
@@ -101,7 +102,7 @@ Open questions that must stay hypotheses with gates, not premises: whether a mat
 1. **Level 1 dual bound:** derive a lower bound from the matching relaxation of `qcc_decode::GreedyMatchingDecoder`'s graph (dual of the shortest-path LP), store it in `dual_bound`, and log gap distributions. Acceptance: dual <= primal, equality on provably optimal small instances.
 2. **Level 3 in the record:** move `sampled_interval_certificate` into a certificate with per-class intervals (extend the record with a side table keyed by `parent_id` if the 48 bytes cannot hold it), and calibrate coverage against exact ML.
 3. **Level 4 fault events:** implement the 32-byte fault-event record from the handoff and connect it to `record_fault_sweep`, with per-class counts and intervals over seeded replays.
-4. **Repeated-round experiment:** ancilla-based syndrome extraction over several rounds, detection events, decode points per round, and a certificate-aware handler with latency feedback (queue/backlog).
+4. **Measurement-error handling and backlog:** fold measurement errors into the repeated-round experiment with a spacetime detection-event decoder, and drive a queue/backlog model from the per-round latency costs.
 5. Keep `docs/decisions.md` (D18/D19) updated, and record negative results instead of deleting them.
 
 ---
