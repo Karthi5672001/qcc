@@ -2,7 +2,7 @@
 
 **Purpose:** give an agent everything needed to continue the certificate-carrying decoder work in the qcc compiler without re-deriving it from session history.
 
-**Status:** the C1–C4 slice exists and is tested. Levels 1 (matching/LP dual bounds), 3 (statistical certificates in the record), 4 (fault-event records), escalation, streaming and FPGA work do **not** exist. Do not describe them as implemented.
+**Status:** the C1–C4 slice exists and is tested. Certificate decode points are now wired through the compiler and simulators: a `DECODE` IR opcode with a `CertPolicy` side table, JSON and binary v2 formats, routing/lowering/scheduling support, a CLI `--certify` manifest, and `DecodeHandler` callbacks in the statevector, stabilizer and noisy runners (`docs/decisions.md` D19). A program-driven controller experiment lives in `tests/program_controller.rs`. Levels 1 (matching/LP dual bounds), 3 (statistical certificates from real estimates), 4 (fault-event records), production streaming and FPGA work do **not** exist. Do not describe them as implemented.
 
 **Repo:** `/Users/karthi/qcc` (Rust workspace, `main` branch).
 **Crate:** `crates/qcc_certificate`, package name `qcc-certificate`.
@@ -13,13 +13,15 @@
 
 ```sh
 cd /Users/karthi/qcc
-cargo test -p qcc-certificate                 # 12 tests
-cargo test --workspace                       # 284 tests at handoff
+cargo test -p qcc-certificate                 # 23 tests (unit + controller + program_controller)
+cargo test --workspace --all-features        # 311 tests at handoff
 cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo fmt --all -- --check
 ```
 
-Dependencies: `qcc-core`, `qcc-qec`, `qcc-decode`, and `rand` (regular); `rand_chacha` is a dev-dependency. There are no external decoder or linear-algebra crates.
+Dependencies: `qcc-core`, `qcc-qec`, `qcc-decode`, and `rand` (regular); `qcc-sim` and `rand_chacha` are dev-dependencies. There are no external decoder or linear-algebra crates.
+
+The Rust toolchain is pinned to 1.101.0 in `rust-toolchain.toml` and in CI.
 
 ---
 
@@ -52,9 +54,19 @@ All paths relative to `crates/qcc_certificate/`.
 
 `src/lib.rs` re-exports the public API.
 
+### `src/manifest.rs` — manifest parser
+
+- `parse_manifest(json) -> Result<CertManifest, String>` reads the sidecar written by `qcc compile --certify` (`cert_schema` 1, `decode_points` array with `node_index`, `qubits`, and the `CertPolicy` fields). Schema-specific, no JSON dependency; rejects unsupported schema and malformed fields.
+
+### Controller experiments (tests)
+
+- `tests/controller.rs`: host-loop segmented encode/readout experiment with `CertPolicy`-like enum (`AlwaysCommit`, `CertGated`, `AbortOnAmbiguous`, `DeadlineAware`), simulated latency cost, and a toy `decode`-node handler.
+- `tests/program_controller.rs`: program-driven loop on a hand-built three-qubit repetition memory circuit with a `decode` node; `CertController` implements `DecodeHandler`, calls `CertifiedDecoder`, reads status/gap, and commits, escalates or flags.
+
 ### How correctness is established
 
-- Unit tests: byte layout and round-trip, every invariant violation, CRC corruption detection, fixed-point round-trips, exact distribution normalization and ML peak, a deliberately wrong-class decoder that is flagged, coverage/width/determinism, and fault-sweep classification.
+- Unit tests: byte layout and round-trip, every invariant violation, CRC corruption detection, fixed-point round-trips, exact distribution normalization and ML peak, a deliberately wrong-class decoder that is flagged, coverage/width/determinism, fault-sweep classification, and manifest parsing.
+- Compiler-side tests: decode-node round-trips through JSON/binary v2, peephole fence, `DecodePlan` analysis, routing/lowering preservation, scheduler decode cost, CLI `--certify` manifest consistency, and simulator callback behaviour.
 - The workspace oracle tests (`qcc-verify`) underpin the code constructions the certificate uses.
 
 ---
@@ -76,8 +88,8 @@ All paths relative to `crates/qcc_certificate/`.
 - Matching / LP dual bounds (level 1).
 - Statistical reliability intervals stored in the record (level 3) beyond the harness simulation.
 - The 32-byte fault-event record and fault classification (level 4).
-- Escalation ladder (`fast_decode -> dual -> escalate`) and latency-tail policy.
-- Streaming/window integration with `qcc-decode` or the `qcc` CLI.
+- Production streaming / windowed multi-round decoding with ancilla-based syndrome extraction (the controller tests use a single code-capacity readout and a non-fault-tolerant repetition circuit).
+- Measured latency: `latency_cycles` in the controller tests is a deterministic cost model; `qcc-sched`'s `decode_duration` is modelled too.
 - FPGA/hardware interfaces, cycle-accurate certificate latency, composed budget experiments.
 
 Open questions that must stay hypotheses with gates, not premises: whether a matching dual gap predicts logical failure at useful AUC; whether class-interval composition is practical on BB codes; whether the certificate fits the cycle budget; whether decoder hardware faults matter at realistic upset rates; whether reliability intervals are non-vacuous.
@@ -89,8 +101,8 @@ Open questions that must stay hypotheses with gates, not premises: whether a mat
 1. **Level 1 dual bound:** derive a lower bound from the matching relaxation of `qcc_decode::GreedyMatchingDecoder`'s graph (dual of the shortest-path LP), store it in `dual_bound`, and log gap distributions. Acceptance: dual <= primal, equality on provably optimal small instances.
 2. **Level 3 in the record:** move `sampled_interval_certificate` into a certificate with per-class intervals (extend the record with a side table keyed by `parent_id` if the 48 bytes cannot hold it), and calibrate coverage against exact ML.
 3. **Level 4 fault events:** implement the 32-byte fault-event record from the handoff and connect it to `record_fault_sweep`, with per-class counts and intervals over seeded replays.
-4. **Escalation experiment:** simulate `fast decode -> check gap -> escalate` on Steane/repetition and measure logical error at equal deadline versus a fixed schedule.
-5. Keep `docs/decisions.md` (D18) updated, and record negative results instead of deleting them.
+4. **Repeated-round experiment:** ancilla-based syndrome extraction over several rounds, detection events, decode points per round, and a certificate-aware handler with latency feedback (queue/backlog).
+5. Keep `docs/decisions.md` (D18/D19) updated, and record negative results instead of deleting them.
 
 ---
 

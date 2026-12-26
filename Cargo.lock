@@ -115,6 +115,7 @@ dependencies = [
 name = "qcc-cli"
 version = "0.1.0"
 dependencies = [
+ "qcc-certificate",
  "qcc-core",
  "qcc-format",
  "qcc-opt",

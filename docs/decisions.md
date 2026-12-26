@@ -460,3 +460,32 @@ questions from the handoff (does a matching dual gap predict logical failure at
 useful AUC; is class-interval composition practical on BB codes; does the
 certificate fit the cycle budget; do decoder hardware faults matter; are
 reliability intervals non-vacuous) remain hypotheses with gates, not premises.
+
+## D19. Certificate decode points are first-class IR nodes with a policy side table
+
+**Decision.** The physical IR carries a `DECODE` opcode (`OpCode::DECODE`,
+0x0105) whose operands are the covered qubits plus a side-table index into a
+`CertPolicy` table (`block_id`, `decoder_id`, `escalate_to`, `model_id`,
+`deadline_cycles`, `gap_threshold_q16`). Nodes stay 12 bytes. A decode node is
+a classical fence: `WireIndex` breaks wire links on its qubits, `RewritePlan`
+preserves it, routing remaps its qubits and copies the policy table,
+native-basis lowering copies it verbatim, and partitioning requires it to stay
+inside one module. JSON encodes `{"op":"decode", ...}` with the policy fields
+inline; binary `QCCB` v2 (tag `0x07` plus a policy table after the header) is
+written only when the table is non-empty, so plain circuits stay byte-identical
+to v1. The QASM 2 printer refuses decode nodes.
+
+**Why.** The certificate record is a runtime contract; the compiler needs to
+know *where* a decode happens, *which* block it covers, and *what* deadline
+and escalation policy apply, without importing decoder code. Making the decode
+point an IR node lets scheduling include decoder service time, lets the
+formats round-trip policies losslessly, and lets simulators invoke a
+`DecodeHandler` mid-circuit (`run_*_segment_with`). `qcc compile --certify`
+inserts decode points after barriers and at the end, and writes a sidecar
+manifest (`cert_schema` 1) parsed by `qcc_certificate::manifest`.
+
+**Obligations.** Keep the node 12 bytes and version bump on schema change.
+Decode nodes must remain fences for every optimisation and routing pass. Any
+new pass must copy the policy table before emitting decode nodes with the same
+side-table indices. Hardware latency is still modelled (`decode_duration`,
+fixed-point `latency_cycles`), not measured.

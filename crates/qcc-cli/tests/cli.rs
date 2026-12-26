@@ -518,6 +518,22 @@ fn certify_inserts_decode_point_and_writes_manifest() {
     assert!(text.contains("\"cert_schema\": 1"), "{text}");
     assert!(text.contains("\"deadline_cycles\": 300"), "{text}");
     assert!(text.contains("\"node_index\": 3"), "{text}");
+
+    // The manifest is consumed by the certificate crate's parser and agrees
+    // with the policy embedded in the compiled circuit's decode node.
+    let parsed = qcc_certificate::parse_manifest(&text).expect("manifest parses");
+    assert_eq!(parsed.cert_schema, 1);
+    assert_eq!(parsed.decode_points.len(), 1);
+    let point = &parsed.decode_points[0];
+    assert_eq!(point.node_index, 3);
+    assert_eq!(point.qubits, vec![0, 1]);
+    assert_eq!(point.policy, policy);
+    let node = circuit.get(qcc_core::NodeId(point.node_index as u32));
+    assert!(node.is_decode());
+    assert_eq!(
+        circuit.cert_policy(node.cert_policy.unwrap()),
+        Some(&point.policy)
+    );
     let _ = fs::remove_file(&manifest);
 }
 
@@ -566,6 +582,20 @@ measure q -> c;
         .copied()
         .unwrap();
     assert_eq!(policy.block_id, 0);
+
+    // The manifest's node indices refer to the final (routed, lowered)
+    // circuit and every entry matches the corresponding decode node.
+    let parsed = qcc_certificate::parse_manifest(&fs::read_to_string(&manifest).unwrap()).unwrap();
+    assert_eq!(parsed.decode_points.len(), 2);
+    for point in &parsed.decode_points {
+        let node = circuit.get(qcc_core::NodeId(point.node_index as u32));
+        assert!(node.is_decode());
+        assert_eq!(node.qubits, point.qubits.as_slice());
+        assert_eq!(
+            circuit.cert_policy(node.cert_policy.unwrap()),
+            Some(&point.policy)
+        );
+    }
     let _ = fs::remove_file(&binary);
     let _ = fs::remove_file(&manifest);
 }

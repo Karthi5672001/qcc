@@ -22,6 +22,7 @@
 pub mod certificate;
 pub mod exact;
 pub mod harness;
+pub mod manifest;
 
 pub use certificate::{
     CERT_SIZE, CERT_VERSION, Certificate, CertificateError, KNOWN_FLAGS, LEVEL_CLASS, LEVEL_DUAL,
@@ -37,3 +38,4 @@ pub use harness::{
     CoverageReport, FaultClass, FaultSweep, IntervalCertificate, coverage_experiment,
     record_fault_sweep, sampled_interval_certificate,
 };
+pub use manifest::{CertManifest, ManifestDecodePoint, parse_manifest};

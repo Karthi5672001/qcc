@@ -21,4 +21,5 @@ qcc-synth = { path = "../qcc-synth" }
 qcc-target = { path = "../qcc-target" }
 
 [dev-dependencies]
+qcc-certificate = { path = "../qcc_certificate" }
 qcc-verify = { path = "../qcc-verify" }
