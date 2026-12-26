@@ -54,7 +54,7 @@ It also models the layer underneath: quantum error correction (QEC), which prote
 
 ---
 
-## Quick start (five minutes)
+## Quick start
 
 ### What you need
 
@@ -106,7 +106,7 @@ Notice that `h q[0]` became a `u3(...)` gate: the default target basis speaks `u
 
 ---
 
-## Try the examples
+## Examples to try
 
 Three complete QASM programs live in [`examples/`](examples/). Run all of them from the repository root.
 
@@ -261,7 +261,7 @@ qcc contains two simulators used to *check* the compiler, not to run chemistry a
 
 Both honour measurements, resets and `if` regions, and consume randomness in the same order so tests can be compared exactly.
 
-### Quantum error correction (QEC), in one paragraph
+### Quantum error correction (QEC)
 
 Physical qubits are noisy, so one logical qubit is encoded into many physical qubits using a **code**. The code is described by checks (**stabilizers**) over the data qubits. Measuring ancilla qubits gives a **syndrome**: a pattern of check outcomes that reveals where errors occurred without revealing the logical information. A **decoder** reads the syndrome and proposes a correction. Lowering a logical circuit means expanding each logical operation into the physical gates of the chosen code.
 
