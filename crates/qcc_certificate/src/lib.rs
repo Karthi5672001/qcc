@@ -23,6 +23,7 @@ pub mod certificate;
 pub mod exact;
 pub mod harness;
 pub mod manifest;
+pub mod queue;
 
 pub use certificate::{
     CERT_SIZE, CERT_VERSION, Certificate, CertificateError, KNOWN_FLAGS, LEVEL_CLASS, LEVEL_DUAL,
@@ -39,3 +40,4 @@ pub use harness::{
     record_fault_sweep, sampled_interval_certificate,
 };
 pub use manifest::{CertManifest, ManifestDecodePoint, parse_manifest};
+pub use queue::{QueueConfig, QueueReport, simulate_queue};
