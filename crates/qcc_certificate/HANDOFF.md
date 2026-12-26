@@ -2,7 +2,7 @@
 
 **Purpose:** give an agent everything needed to continue the certificate-carrying decoder work in the qcc compiler without re-deriving it from session history.
 
-**Status:** certificate levels 0-4 have working implementations and tests: record/invariants/CRCs (level 0/2), dual-bound records (level 1), statistical interval records (level 3), fault-event records (level 4). Certificate decode points are wired through the compiler and simulators: a `DECODE` IR opcode with a `CertPolicy` side table, JSON and binary v2 formats, routing/lowering/scheduling support, a CLI `--certify` manifest, and `DecodeHandler` callbacks in the statevector, stabilizer and noisy runners (`docs/decisions.md` D19). Program-driven controller experiments live in `tests/program_controller.rs` (single-shot) and `tests/repeated_round.rs` (repeated-round memory with per-round decode points). Production streaming, FPGA work, measurement-error-aware certificates and the composed decoder-failure budget do **not** exist. The level-1 dual is the nearest-defect matching dual (not full LP); level-3 records use sampled class intervals only; level-4 conversion is from the record bit-flip sweep.
+**Status:** certificate levels 0-4 have working implementations and tests: record/invariants/CRCs (level 0/2), dual-bound records (level 1), statistical interval records (level 3), fault-event records (level 4). Certificate decode points are wired through the compiler and simulators: a `DECODE` IR opcode with a `CertPolicy` side table, JSON and binary v2 formats, routing/lowering/scheduling support, a CLI `--certify` manifest, and `DecodeHandler` callbacks in the statevector, stabilizer and noisy runners (`docs/decisions.md` D19). Program-driven controller experiments live in `tests/program_controller.rs` (single-shot) and `tests/repeated_round.rs` (repeated-round memory with per-round decode points). Production streaming, FPGA work, measurement-error-aware certificates and the composed decoder-failure budget do **not** exist. The level-1 dual is the nearest-defect matching dual (not full LP); level-3 records use sampled class intervals only; level-4 conversion is from the record bit-flip sweep. `qcc-decode::SpacetimeDecoder` handles measurement errors in repeated rounds and `queue.rs` models decode backlog.
 
 **Repo:** `/Users/karthi/qcc` (Rust workspace, `main` branch).
 **Crate:** `crates/qcc_certificate`, package name `qcc-certificate`.
@@ -116,11 +116,11 @@ Open questions that must stay hypotheses with gates, not premises: whether a mat
 
 ## 5. Suggested next steps
 
-1. **Level 1 dual bound:** derive a lower bound from the matching relaxation of `qcc_decode::GreedyMatchingDecoder`'s graph (dual of the shortest-path LP), store it in `dual_bound`, and log gap distributions. Acceptance: dual <= primal, equality on provably optimal small instances.
-2. **Level 3 in the record:** move `sampled_interval_certificate` into a certificate with per-class intervals (extend the record with a side table keyed by `parent_id` if the 48 bytes cannot hold it), and calibrate coverage against exact ML.
-3. **Level 4 fault events:** implement the 32-byte fault-event record from the handoff and connect it to `record_fault_sweep`, with per-class counts and intervals over seeded replays.
-4. **Measurement-error handling and backlog:** fold measurement errors into the repeated-round experiment with a spacetime detection-event decoder, and drive a queue/backlog model from the per-round latency costs.
-5. Keep `docs/decisions.md` (D18/D19) updated, and record negative results instead of deleting them.
+1. **Spacetime certificate wrapper and degenerate ML:** extend the spacetime defect DP to track per-class weight sums (or k-best matchings) so the residual equal-weight ambiguities are resolved by logical-class likelihood; wrap it in a certificate-emitting decoder.
+2. **Tighter level-1 dual and scaling:** replace the greedy fallback above 16 defects with cluster decomposition or branch-and-bound using the dual bound; tighten the dual with blossom/odd-set variables; test on repetition(5/7) and toric codes.
+3. **Measurement-error-aware certificates:** apply the level-1/2/3 record producers to spacetime decisions (currently spacetime decoding is outside the certificate wrapper); add Z-error decoding for depolarizing noise.
+4. **Level-3 side table and level-4 campaigns:** per-class interval side record keyed by `parent_id`; seeded decoder-state fault injection (matching state, messages, stale data, timeouts from the queue) producing `FaultEvent` logs and Wilson intervals.
+5. **Measured latency and BB codes:** measure real decoder service times and feed the queue; then add a hyperedge-capable BP/OSD decoder for BB codes. Keep `docs/decisions.md` (D18-D20) updated, and record negative results.
 
 ---
 

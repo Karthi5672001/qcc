@@ -288,8 +288,8 @@ Toolchain: Rust edition 2024, `rust-version = 1.85` (workspace), pinned by `rust
 
 - QASM 2 printer cannot express arbitrary `if` regions (use JSON/binary).
 - Colour-code decoding is not implemented.
-- The graph matching decoder rejects hyperedge codes.
-- Certificate levels 1, 3 (real), 4, escalation, streaming, FPGA and composed budget are not implemented.
+- The graph matching and spacetime decoders reject hyperedge codes; Steane needs the lookup decoder.
+- Certificate levels 1-4 exist as reference implementations (nearest-defect dual, sampled class intervals, record-sweep fault events); full LP/blossom duals, per-class interval side tables, measurement-error-aware certificates, measured latency/FPGA work and the composed budget are not implemented.
 - The exact class oracle is capped at 9 qubits.
 - qcc is a research prototype at v0.1.0; do not compare its optimisation quality to production compilers without measurements.
 
