@@ -25,7 +25,10 @@ pub mod spacetime;
 
 pub use graph::{DecoderGraph, ErrorType, GreedyMatchingDecoder, syndrome_for};
 pub use lookup::LookupDecoder;
-pub use spacetime::{SpacetimeCorrection, SpacetimeDecoder};
+pub use spacetime::{
+    ClassWeight, ClassifiedSpacetimeCorrection, EXACT_CLASS_MATCH_LIMIT, EXACT_MATCH_LIMIT,
+    MAX_CLASS_LOGICAL_QUBITS, SpacetimeCorrection, SpacetimeDecoder,
+};
 
 use qcc_qec::{PauliString, StabilizerCode};
 

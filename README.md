@@ -134,7 +134,9 @@ between logical classes, confidence, identifiers, and checksums, so a caller
 can tell how much to trust the answer. There are four kinds of evidence:
 
 - level 2: exact logical-class probabilities for small codes (≤9 qubits),
-  which say whether the correction had the right class;
+  which say whether the correction had the right class, or class-aware
+  spacetime decisions (minimum weight per logical class with multiplicity
+  tie-breaking; certified optimal or flagged ambiguous);
 - level 1: a dual lower bound on the weight of any consistent correction,
   giving a certified optimality gap;
 - level 3: statistical class intervals (Hoeffding) with a confidence and a
@@ -145,9 +147,11 @@ A compiled circuit can carry **decode points** with a certificate policy
 (decoder id, deadline, gap threshold, escalation target). `qcc compile
 --certify` inserts them, and the simulators call a `DecodeHandler` at each one
 so a controller can commit, escalate, flag or abort. There is also a spacetime
-decoder for repeated-round measurement errors and a small queue model for
-latency tails and backlog. Measurement-error-aware certificates, measured
-hardware latency and FPGA support are not there yet.
+decoder for repeated-round measurement errors with a class-aware mode
+(`decode_classified`) and a certificate wrapper (`SpacetimeCertifiedDecoder`)
+that flags equal-weight class ties as ambiguous, plus a small queue model for
+latency tails and backlog. Measurement-error-aware level-1/3 certificates,
+measured hardware latency and FPGA support are not there yet.
 
 ## How a compile actually goes
 
@@ -224,8 +228,10 @@ qcc-sim           statevector + stabilizer simulators (the oracles)
 qcc-verify        unitary equivalence and state checks
 qcc-qec           stabilizer codes, logical IR, physical lowering, noise
 qcc-decode        Decoder trait, lookup and greedy graph decoders, spacetime decoder
-qcc-certificate   certificate records (levels 0-4), decode-point manifest
-                  parser, controller harness, decode queue
+                  with class-aware degenerate mode
+qcc-certificate   certificate records (levels 0-4), spacetime class
+                  certificates, decode-point manifest parser, controller
+                  harness, decode queue
 qcc-cli           the qcc binary
 ```
 
@@ -262,15 +268,20 @@ please re-run them on your machine instead of quoting these.
 - QASM 2 output is intentionally limited (see above).
 - The decoders are reference implementations. `LookupDecoder` is exact but
   only for small codes. `GreedyMatchingDecoder` and `SpacetimeDecoder` are
-  minimum-weight baselines for graphlike CSS codes, not maximum-likelihood
-  class decoders; both reject hyperedge codes outright.
+  minimum-weight baselines for graphlike CSS codes; the spacetime decoder's
+  class-aware mode breaks equal-weight class ties by matching multiplicity
+  (exact per-class DP up to 12 defects and 6 logical qubits), but it is a
+  degenerate minimum-weight decoder, not an exact partition-function
+  maximum-likelihood decoder. Both reject hyperedge codes outright.
 - Certificates are reference-grade. Implemented: the 48-byte record with
   invariants and CRCs, exact class certification (≤9 qubits), dual weight
-  bounds from a nearest-defect matching dual, sampled statistical interval
-  records, 32-byte fault-event records from the record sweep, and decode-point
-  policies with a manifest. Not implemented: full LP/blossom duals, per-class
-  interval side tables, measurement-error-aware certificates, a composed
-  decoder-failure budget, and FPGA or measured latency.
+  bounds from a nearest-defect matching dual, class-aware spacetime
+  certificates (optimal or ambiguous class with multiplicity tie-breaking),
+  sampled statistical interval records, 32-byte fault-event records from the
+  record sweep, and decode-point policies with a manifest. Not implemented:
+  full LP/blossom duals, per-class interval side tables, measurement-error-aware
+  level-1/3 certificates, a composed decoder-failure budget, and FPGA or
+  measured latency.
 - Colour-code decoding is not implemented.
 
 ## Development

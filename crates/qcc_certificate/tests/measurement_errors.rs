@@ -15,8 +15,15 @@
 //!   slices (noisy rounds plus final perfect readout), diagnosing timelike
 //!   measurement errors and spacelike data errors together; its data
 //!   correction is committed at the final accounting decode point.
+//! * `CertifiedSpacetimeController` runs `SpacetimeCertifiedDecoder`, the
+//!   class-aware degenerate minimum-weight decoder, and attaches a level-2
+//!   class certificate to the final decision (optimal vs ambiguous). It breaks
+//!   equal-weight class ties by matching multiplicity.
 
-use qcc_certificate::{CertifiedDecoder, PauliChannel, STATUS_OPTIMAL};
+use qcc_certificate::{
+    Certificate, CertifiedDecoder, LEVEL_CLASS, PauliChannel, STATUS_AMBIGUOUS, STATUS_OPTIMAL,
+    SpacetimeCertifiedDecoder, flags,
+};
 use qcc_core::{CertPolicy, Circuit, GateKind};
 use qcc_decode::{Decoder, ErrorType, GreedyMatchingDecoder, SpacetimeDecoder, detection_events};
 use qcc_qec::noise::{NoiseModel, run_noisy_segment_with};
@@ -173,6 +180,46 @@ fn fails(
     measured ^ logical_bit
 }
 
+/// Reconstruct full detector slices from the noisy round history plus the
+/// final data-readout syndrome at a final accounting decode point.
+fn final_detector_slices(
+    history: &[Vec<bool>],
+    z_indices: &[usize],
+    z_supports: &[Vec<usize>],
+    total_bits: usize,
+    n: usize,
+    rounds: usize,
+    event: &DecodeEvent,
+) -> Vec<Vec<bool>> {
+    let bits: Vec<bool> = (0..n)
+        .map(|q| {
+            event
+                .outcomes
+                .iter()
+                .find(|o| o.qubit == q as u32)
+                .map(|o| o.outcome)
+                .expect("data readout outcome")
+        })
+        .collect();
+    let final_z: Vec<bool> = z_supports
+        .iter()
+        .map(|support| support.iter().filter(|&&q| bits[q]).count() % 2 == 1)
+        .collect();
+    let mut all_rounds = history.to_vec();
+    all_rounds.push(final_z);
+    let m = z_indices.len();
+    let flat = detection_events(&all_rounds, &vec![false; m]);
+    (0..=rounds)
+        .map(|r| {
+            let mut s = vec![false; total_bits];
+            for j in 0..m {
+                s[z_indices[j]] = flat[r * m + j];
+            }
+            s
+        })
+        .collect()
+}
+
 // ---------------------------------------------------------------------------
 // Spacetime controller
 
@@ -240,33 +287,15 @@ impl DecodeHandler for SpacetimeController {
             return Ok(Vec::new());
         }
         assert!(!self.finalised, "final decode point called twice");
-        let bits: Vec<bool> = (0..self.n)
-            .map(|q| {
-                event
-                    .outcomes
-                    .iter()
-                    .find(|o| o.qubit == q as u32)
-                    .map(|o| o.outcome)
-                    .expect("data readout outcome")
-            })
-            .collect();
-        let final_z: Vec<bool> = self
-            .z_supports
-            .iter()
-            .map(|support| support.iter().filter(|&&q| bits[q]).count() % 2 == 1)
-            .collect();
-        let mut all_rounds = self.history.clone();
-        all_rounds.push(final_z);
-        let flat = detection_events(&all_rounds, &vec![false; self.m]);
-        let slices: Vec<Vec<bool>> = (0..=self.rounds)
-            .map(|r| {
-                let mut s = vec![false; self.total_bits];
-                for j in 0..self.m {
-                    s[self.z_indices[j]] = flat[r * self.m + j];
-                }
-                s
-            })
-            .collect();
+        let slices = final_detector_slices(
+            &self.history,
+            &self.z_indices,
+            &self.z_supports,
+            self.total_bits,
+            self.n,
+            self.rounds,
+            event,
+        );
         let out = self
             .decoder
             .decode_detectors(&slices)
@@ -276,6 +305,87 @@ impl DecodeHandler for SpacetimeController {
         self.correction = Some(out.data.clone());
         self.finalised = true;
         Ok(correction_gates(&out.data))
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Class-aware certified spacetime controller
+
+struct CertifiedSpacetimeController {
+    n: usize,
+    z_indices: Vec<usize>,
+    z_supports: Vec<Vec<usize>>,
+    total_bits: usize,
+    rounds: usize,
+    decoder: SpacetimeCertifiedDecoder,
+    history: Vec<Vec<bool>>,
+    correction: Option<PauliString>,
+    certificates: Vec<Certificate>,
+    rounds_seen: usize,
+    finalised: bool,
+}
+
+impl CertifiedSpacetimeController {
+    fn new(
+        code: &StabilizerCode,
+        layout: &MemoryLayout,
+        data_costs: &[u32],
+        meas_cost: u32,
+    ) -> Self {
+        Self {
+            n: code.n(),
+            z_indices: layout.z_indices.clone(),
+            z_supports: layout.z_supports.clone(),
+            total_bits: code.stabilizers().len(),
+            rounds: layout.rounds,
+            decoder: SpacetimeCertifiedDecoder::new(
+                code,
+                ErrorType::X,
+                layout.rounds,
+                data_costs,
+                meas_cost,
+                1,
+            )
+            .unwrap(),
+            history: Vec::new(),
+            correction: None,
+            certificates: Vec::new(),
+            rounds_seen: 0,
+            finalised: false,
+        }
+    }
+}
+
+impl DecodeHandler for CertifiedSpacetimeController {
+    fn on_decode(&mut self, event: &DecodeEvent) -> Result<Vec<CorrectionGate>, SimError> {
+        if !self.finalised && self.rounds_seen < self.rounds {
+            let z: Vec<bool> = event.outcomes.iter().map(|o| o.outcome).collect();
+            assert_eq!(z.len(), self.z_indices.len());
+            self.history.push(z);
+            self.rounds_seen += 1;
+            return Ok(Vec::new());
+        }
+        assert!(!self.finalised, "final decode point called twice");
+        let slices = final_detector_slices(
+            &self.history,
+            &self.z_indices,
+            &self.z_supports,
+            self.total_bits,
+            self.n,
+            self.rounds,
+            event,
+        );
+        let (classified, cert) = self
+            .decoder
+            .decode_certified(&slices, 250)
+            .expect("certified spacetime decode must succeed");
+        cert.validate(250).unwrap();
+        assert_eq!(cert.level, LEVEL_CLASS);
+        assert!(cert.flags & flags::RESIDUAL_OK != 0);
+        self.certificates.push(cert);
+        self.correction = Some(classified.correction.data.clone());
+        self.finalised = true;
+        Ok(correction_gates(&classified.correction.data))
     }
 }
 
@@ -466,6 +576,9 @@ fn spacetime_suppresses_failures_with_measurement_errors() {
     let mut unprotected_failures = 0usize;
     let mut spatial_failures = 0usize;
     let mut spacetime_failures = 0usize;
+    let mut certified_failures = 0usize;
+    let mut certified_ambiguous = 0usize;
+    let mut certified_ambiguous_failures = 0usize;
 
     for _ in 0..trials {
         let mut data_x = Vec::new();
@@ -512,10 +625,33 @@ fn spacetime_suppresses_failures_with_measurement_errors() {
         if fails(&code, &clbits_t, &layout_t, spacetime.correction.as_ref()) {
             spacetime_failures += 1;
         }
+
+        let mut certified = CertifiedSpacetimeController::new(
+            &code,
+            &layout,
+            &vec![data_cost; code.n()],
+            meas_cost,
+        );
+        let (clbits_c, layout_c) = run(&code, rounds, &data_x, &meas, Some(&mut certified));
+        let certified_failed = fails(&code, &clbits_c, &layout_c, certified.correction.as_ref());
+        if certified_failed {
+            certified_failures += 1;
+        }
+        if certified.certificates.len() == 1 && certified.certificates[0].status == STATUS_AMBIGUOUS
+        {
+            certified_ambiguous += 1;
+            if certified_failed {
+                certified_ambiguous_failures += 1;
+            }
+        }
     }
 
     println!(
-        "trials={trials} unprotected={unprotected_failures} spatial={spatial_failures} spacetime={spacetime_failures}"
+        "trials={trials} unprotected={unprotected_failures} spatial={spatial_failures} spacetime={spacetime_failures} class_aware={certified_failures} ambiguous={certified_ambiguous} ambiguous_failures={certified_ambiguous_failures}"
+    );
+    assert!(
+        certified_failures <= spacetime_failures,
+        "class-aware decoding must not fail more often than minimum-weight decoding: {certified_failures} vs {spacetime_failures}"
     );
     assert!(
         unprotected_failures > 5 * spacetime_failures.max(1),

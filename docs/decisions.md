@@ -520,11 +520,55 @@ implemented as separate, small modules in `qcc-certificate`:
 each level has a concrete, tested producer: a bound with a proof (level 1), a
 statistical claim with stated confidence (level 3), and an accounting of the
 decoder's own classical faults (level 4). Keeping level-specific cost units
-and semantics explicit (level 1 = weights, level 2 = negative log class
-probabilities) avoids conflating a weight gap with a likelihood gap.
+and semantics explicit (level 1 = weights, level 2 exact = negative log class
+probabilities, level 2 spacetime class records = matching-weight units as
+described in D21) avoids conflating a weight gap with a likelihood gap.
 
 **Obligations.** Level-1 bounds must remain <= the true minimum (test against
 brute force for every small-code syndrome). Level-3 margins must remain
 conservative (interval lower bound vs true margin test). Fault-event enum or
 layout changes require a size/layout test update. The queue is a model, not
 measured hardware latency.
+
+## D21. Class-aware spacetime decoding and level-2 spacetime certificates
+
+**Decision.** `SpacetimeDecoder::decode_classified` runs the defect DP over
+logical classes. Shortest segments between defects (and to the boundary) are
+computed by Dijkstra over `(vertex, class)` states, so equal-weight paths
+around non-contractible loops are all represented; the defect-matching DP
+keeps, per class, the minimum cost and the number of minimum-cost matchings
+(products of segment multiplicities, sums over pairings). The chosen class
+minimizes weight, breaks ties by matching multiplicity, and finally by class
+id. The mode supports graphlike CSS codes with at most 6 logical qubits and
+12 defects; above those limits it returns an error and callers fall back to
+`decode_detectors`. `SpacetimeCertifiedDecoder` wraps this mode and emits a
+`LEVEL_CLASS` record: `primal_cost = dual_bound` = minimum weight of the
+chosen class, `class_margin` = second weight - best weight (zero on a weight
+tie), `status = OPTIMAL` when the chosen class has a strict minimum weight
+and the correction reproduces the detectors, `AMBIGUOUS` (with
+`CLASS_AMBIGUOUS`) when the minimum weight is tied and multiplicity or class
+id decided, and `UNVERIFIED` if the residual fails. Costs in these spacetime
+class records are decoder matching-weight units (scaled `-ln p` when costs are
+log-likelihood derived), not exact `-ln` probabilities as in the level-2
+exact enumeration records; the producer's documentation states which applies.
+
+**Why.** Minimum-weight matching picks an arbitrary logical class when two
+classes have equal minimum weight; on the 4x4 toric code, four X errors can
+give 5 minimum-weight matchings in class 1 and 1 in class 0. Multiplicity
+tie-breaking prefers the class with more equal-cost error patterns, and the
+certificate flags exactly when the choice relied on it instead of a strict
+weight margin. Negative result: on the 1000-trial repetition(3)
+measurement-error experiment (`p_data=0.01`, `p_meas=0.05`, `rounds=4`) the
+class-aware decoder still fails 3/1000 shots, the same as plain minimum-weight
+decoding, because none of the failing shots has a weight-tied class set; that
+residual is a min-weight/model failure, not a degeneracy tie. The accepted
+improvement is on the 4x4 toric Monte Carlo (`p_data=0.015`, `p_meas=0.03`,
+`rounds=3`, 1000 trials, seed 2026): 20 plain vs 15 class-aware logical
+failures, 33 weight ties, 21 corrections changed, 5 >12-defect fallbacks.
+
+**Obligations.** The per-class DP is not a partition-function maximum-
+likelihood decoder (it ignores non-minimum-weight errors within a class);
+keep the defect and logical-qubit caps explicit. Keep the tie flag: never
+report `OPTIMAL` for a class decided by multiplicity. A future exact
+partition-function or sampler-based decoder should replace the multiplicity
+proxy, and measurement-error-aware level-1/3 records remain open.

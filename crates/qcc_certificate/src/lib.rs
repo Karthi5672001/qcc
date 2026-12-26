@@ -19,6 +19,8 @@
 //!   sweep; [`fault`] provides level-4 fault-event records and summaries.
 //! * [`manifest`] parses the CLI `--certify` sidecar; [`queue`] is a
 //!   deterministic decode queue for latency-tail and backlog experiments.
+//! * [`spacetime`] wraps the class-aware repeated-round decoder and attaches
+//!   level-2 class certificates with tie/ambiguity flags.
 
 pub mod certificate;
 pub mod dual;
@@ -27,6 +29,7 @@ pub mod fault;
 pub mod harness;
 pub mod manifest;
 pub mod queue;
+pub mod spacetime;
 
 pub use certificate::{
     CERT_SIZE, CERT_VERSION, Certificate, CertificateError, KNOWN_FLAGS, LEVEL_CLASS, LEVEL_DUAL,
@@ -49,3 +52,4 @@ pub use harness::{
 };
 pub use manifest::{CertManifest, ManifestDecodePoint, parse_manifest};
 pub use queue::{QueueConfig, QueueReport, simulate_queue};
+pub use spacetime::{SpacetimeCertifiedDecoder, flatten_detector_slices};

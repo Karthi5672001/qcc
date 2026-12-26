@@ -163,6 +163,7 @@ To add a pass: implement `Pass`, use analyses where available, emit a `RewritePl
 - `from_css_weighted`: integer edge costs from a hardware error model; `dual_lower_bound` gives a feasible nearest-defect dual lower bound on correction weight.
 - Hyperedge codes (e.g. Steane) are rejected by the graph decoder with a clear error.
 - `SpacetimeDecoder`: repeated-round detector-graph decoder. Detector slices `0..=rounds` (noisy rounds plus final perfect syndrome); spacelike edges are data errors and timelike edges are measurement errors; exact minimum-weight matching over the defect set (DP up to 16 defects, greedy fallback), optional per-edge costs, returns data correction, measurement flips and weight. Used by `tests/measurement_errors.rs` with ancilla pre-measurement flips, compared against a naive per-round spatial controller.
+- `SpacetimeDecoder::decode_classified`: class-aware degenerate mode. A per-source Dijkstra over `(vertex, logical class)` states finds the minimum cost and number of shortest paths per class between each pair of defects and the boundary; the defect-matching DP keeps per-class minimum weight and matching multiplicity. The chosen class minimizes weight, then breaks ties by multiplicity and class id. Exact for at most 12 defects and 6 logical qubits on graphlike CSS codes; not a partition-function ML decoder. On the 4x4 toric code Monte Carlo test it reduced logical failures from 20 to 15 per 1000 trials by breaking 33 equal-weight ties (21 corrections changed, 5 >12-defect fallbacks).
 
 ---
 
@@ -173,12 +174,13 @@ To add a pass: implement `Pass`, use analyses where available, emit a `RewritePl
 - `validate(deadline)` enforces invariants; `check_integrity` checks CRCs; Q16.16 and Q0.16 helpers.
 - `exact_class_weights` enumerates all \(4^n\) Pauli errors for \(n\le9\) and returns exact class probabilities, best/second class, margin, and total syndrome probability.
 - `CertifiedDecoder` attaches a level-2 exact certificate to any decoder's correction without changing it.
+- `spacetime::SpacetimeCertifiedDecoder`: wraps `decode_classified` and attaches a level-2 record in matching-weight units (`primal_cost = dual_bound` = chosen-class minimum weight, `class_margin` = second weight minus best weight; `OPTIMAL` on a strict minimum-weight class, `AMBIGUOUS` + `CLASS_AMBIGUOUS` on a weight tie decided by multiplicity or class id, `UNVERIFIED` on residual mismatch). `flatten_detector_slices` defines the row-major syndrome CRC input.
 - `dual::DualCertifiedDecoder`: level-1 record from a feasible matching-relaxation dual. Cost interval is in correction-weight units: `primal_cost` = returned correction weight, `dual_bound` = lower bound on any consistent correction, `gap = primal - dual`; `OPTIMAL` when the gap is zero and residual is valid, otherwise `BOUNDED`.
 - Harness: Hoeffding interval certificates, coverage experiment, record fault sweep, `IntervalCertificate::margin_lower_bound` / `best_class`, and `interval_certificate_record` which builds a validated, CRC-bound level-3 record (confidence, ESS, conservative log-margin lower bound, BOUNDED / AMBIGUOUS).
 - `fault`: level-4 32-byte `FaultEvent` record (event id, round, fault class, location, detection, impact, latency delta, gap before/after, syndrome CRC), little-endian round trip with enum validation, `fault_events_from_record_sweep` (maps record bit flips to detected/silent and logical/no-impact events), `FaultSummary`, `wilson_interval`.
 - `queue`: deterministic FIFO decode queue (`simulate_queue`): arrival interval, parallel servers, deadline; reports makespan, max backlog, mean/max/p99 wait and latency, deadline misses, stability.
 - `manifest`: parser for the `qcc compile --certify` sidecar.
-- Not implemented: level-3 per-class interval side tables, level-3 records from decoder-estimated weights (only sampled class intervals), measurement-error-aware class certificates, production hardware streaming, FPGA, composed budget, multi-parameter reliability intervals.
+- Not implemented: level-3 per-class interval side tables, level-3 records from decoder-estimated weights (only sampled class intervals), measurement-error-aware level-1/3 certificates (the spacetime wrapper emits level-2 class records only), production hardware streaming, FPGA, composed budget, multi-parameter reliability intervals.
 - The certificate never changes the correction; version bumps on schema change; seeded determinism.
 
 ### Certificate-aware compilation (`decode` nodes)
@@ -209,7 +211,7 @@ logical block:
   manifest; `--decode-deadline`, `--decoder-id`, `--escalate-to`, `--model-id`,
   `--gap-threshold`, `--decode-duration` configure the policy. QASM 2 output
   refuses decode nodes; use JSON or binary.
-- Controller tests: `tests/controller.rs` (host loop, segmented encode/readout, commit/escalate/abort), `tests/program_controller.rs` (single-shot `decode`-node handler), `tests/repeated_round.rs` (per-round decode points, latency feedback, timeout/escalation), `tests/measurement_errors.rs` (measurement errors, spacetime detection-event decoding vs naive spatial), plus `dual_bound.rs`, `statistical_record.rs`, `fault_events.rs` and `queue_backlog.rs`.
+- Controller tests: `tests/controller.rs` (host loop, segmented encode/readout, commit/escalate/abort), `tests/program_controller.rs` (single-shot `decode`-node handler), `tests/repeated_round.rs` (per-round decode points, latency feedback, timeout/escalation), `tests/measurement_errors.rs` (measurement errors, spacetime detection-event decoding vs naive spatial vs class-aware certified), `tests/spacetime_certificate.rs` (optimal/ambiguous spacetime certificates, toric degeneracy, model ids), plus `dual_bound.rs`, `statistical_record.rs`, `fault_events.rs` and `queue_backlog.rs`.
 
 ---
 
@@ -289,7 +291,7 @@ Toolchain: Rust edition 2024, `rust-version = 1.85` (workspace), pinned by `rust
 - QASM 2 printer cannot express arbitrary `if` regions (use JSON/binary).
 - Colour-code decoding is not implemented.
 - The graph matching and spacetime decoders reject hyperedge codes; Steane needs the lookup decoder.
-- Certificate levels 1-4 exist as reference implementations (nearest-defect dual, sampled class intervals, record-sweep fault events); full LP/blossom duals, per-class interval side tables, measurement-error-aware certificates, measured latency/FPGA work and the composed budget are not implemented.
+- Certificate levels 1-4 exist as reference implementations (nearest-defect dual, exact small-code classes, class-aware spacetime classes, sampled class intervals, record-sweep fault events); full LP/blossom duals, per-class interval side tables, measurement-error-aware level-1/3 certificates, measured latency/FPGA work and the composed budget are not implemented.
 - The exact class oracle is capped at 9 qubits.
 - qcc is a research prototype at v0.1.0; do not compare its optimisation quality to production compilers without measurements.
 
