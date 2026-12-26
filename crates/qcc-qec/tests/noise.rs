@@ -107,7 +107,7 @@ fn two_qubit_depolarizing_acts_on_both_operands() {
     assert!(!paulis.is_empty());
     for (q, ch) in paulis {
         assert!(*q < 2);
-        assert!(matches!(ch, 'X' | 'Y' | 'Z'));
+        assert!(matches!(*ch, 'X'..='Z'));
     }
 }
 
