@@ -11,6 +11,8 @@
 //!   detection events a matching-style decoder consumes.
 //! * [`SpacetimeDecoder`] decodes repeated-round detection events with
 //!   data-error (spacelike) and measurement-error (timelike) edges.
+//! * [`CssSpacetimeDecoder`] combines the X-error and Z-error spacetime
+//!   sectors for graphlike CSS codes under depolarizing noise.
 //!
 //! # Syndrome convention
 //!
@@ -19,10 +21,12 @@
 //! state). Decoders return a correction with the same syndrome as the error;
 //! the residual error is therefore a logical operator or a stabilizer.
 
+pub mod css_spacetime;
 pub mod graph;
 pub mod lookup;
 pub mod spacetime;
 
+pub use css_spacetime::{CssSpacetimeCorrection, CssSpacetimeDecoder};
 pub use graph::{DecoderGraph, ErrorType, GreedyMatchingDecoder, syndrome_for};
 pub use lookup::LookupDecoder;
 pub use spacetime::{

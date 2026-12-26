@@ -572,3 +572,61 @@ keep the defect and logical-qubit caps explicit. Keep the tie flag: never
 report `OPTIMAL` for a class decided by multiplicity. A future exact
 partition-function or sampler-based decoder should replace the multiplicity
 proxy, and measurement-error-aware level-1/3 records remain open.
+
+## D22. Circuit-level noise, combined CSS spacetime decoding, scaling and measured-latency queue
+
+**Decision.** Phase C makes the decoder/certificate testbed quantitative:
+
+* **Noisy stabilizer path** (`qcc-qec::noise`): `run_noisy_stabilizer`,
+  `run_noisy_stabilizer_segment` and `run_noisy_stabilizer_segment_with`
+  mirror the statevector noisy runners on `qcc_sim::StabilizerState` with the
+  same fault sampling and RNG consumption. For a Clifford circuit the same
+  seed yields identical outcomes and faults in both simulators (tested).
+* **Combined CSS spacetime decoding** (`qcc-decode::CssSpacetimeDecoder`):
+  runs one spacetime decoder per error type on the same full-syndrome
+  detector slices and combines X and Z corrections into one Pauli string (`Y`
+  where both apply). The sectors are decoded independently: this is the
+  standard CSS decomposition and it ignores Y correlations. Codes must be
+  graphlike and have both check types; repetition codes stay single-sector.
+* **Circuit-level scaling** (`qcc-certificate/tests/circuit_noise.rs`):
+  repeated-round repetition(3/5/7) memories start in `|0...0>` (the encoded
+  logical zero of the Z-check repetition code), run real `NoiseModel::uniform`
+  faults (two-qubit depolarizing on every extraction CNOT, measurement flips
+  on ancilla and final data readouts, reset flips after ancilla resets) on the
+  noisy stabilizer runner, and decode at a final accounting decode point with
+  plain and class-aware spacetime decoders plus level-2 certificates.
+* **Measured decoder latency into the queue**
+  (`qcc-certificate/benches/decode_queue.rs`, `tests/measured_latency.rs`):
+  batches of real decodes are timed with `Instant`, converted to cycles at an
+  assumed 1 GHz reference clock (1 ns = 1 cycle), and fed to `simulate_queue`.
+
+**Why and results (empirical calibration, seeded, one development host).**
+
+* Circuit-level repetition, uniform noise p=0.03, rounds=4, 1000 trials per
+  distance: d=3 plain 91 vs certified 38 failures (99 ambiguous certificates,
+  901 optimal); d=5 plain 26 vs certified 15 (24 ambiguous, 976 optimal);
+  d=7 plain 3 vs certified 3 (7 ambiguous, 992 optimal, 1 >12-defect
+  fallback). Injected faults across the sweep: 2889 Pauli gate faults, 1886
+  measurement flips, 1429 reset flips. The uncorrected readout baseline (84,
+  85, 87) is dominated by final data-readout flips and is not
+  distance-protected; the decoded failure rate is.
+* Shor `[[9,1,3]]` detector-level depolarizing data errors plus measurement
+  flips, p_data=p_meas=0.02, rounds=2, 1000 trials: uncorrected 291 vs
+  combined CSS spacetime 46 logical failures.
+* Toric code-capacity depolarizing data noise, p=0.03, 1000 trials:
+  L=3 (18 qubits) 15 failures, L=5 (50 qubits) 2, L=7 (98 qubits) 0. Odd
+  distances only: even distances are not strictly ordered between L=3 and
+  L=4 because two-error failure paths depend on the loop geometry.
+* Release bench on the development host: repetition(5) r=4 plain 2 defects
+  ~0.83-0.99 us; certified 2 defects ~1.9-2.2 us; certified 4 defects
+  ~14-17 us; toric(4x4) 4-defect tie ~25-30 us. At a 1 GHz reference clock and
+  1 us arrival interval, plain decoding is borderline stable while class-aware
+  certified decoding is unstable and builds backlog. The class-aware decoder
+  is allocation-heavy and unoptimised; the measurements expose that it does
+  not fit a 1 us round on this implementation.
+
+**Obligations.** Latency numbers are wall-clock on one host converted at an
+assumed clock, not hardware cycles. The circuit-level study is a uniform-noise
+stabilizer simulation, not a full threshold study (no leakage, no mid-circuit
+feedback). Combined CSS decoding ignores Y correlations; keep that caveat in
+any comparison against a correlated decoder.

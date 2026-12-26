@@ -27,7 +27,9 @@
 //! receive no faults, and `if`/`endif`/`barrier` markers receive none.
 
 use qcc_core::{Circuit, GateKind, NodeId};
-use qcc_sim::{DecodeEvent, DecodeHandler, MeasurementOutcome, SimError, StateVector};
+use qcc_sim::{
+    DecodeEvent, DecodeHandler, MeasurementOutcome, SimError, StabilizerState, StateVector,
+};
 use rand::Rng;
 use std::fmt;
 
@@ -426,6 +428,179 @@ pub fn run_noisy_segment_with(
             state.reset(q, rng);
             if model.reset_flip > 0.0 && rng.random::<f64>() < model.reset_flip {
                 apply_pauli(state, q, 'X');
+                faults.push(Fault {
+                    node: node.id,
+                    kind: FaultKind::ResetFlip { qubit: q },
+                });
+            }
+        } else if node.is_barrier() {
+            // Compiler fence only.
+        } else if node.is_decode() {
+            if let Some(h) = handler.as_deref_mut() {
+                let event = DecodeEvent {
+                    node: node.id,
+                    policy: node.cert_policy,
+                    qubits: node.qubits.to_vec(),
+                    outcomes: std::mem::take(&mut since_decode),
+                    clbits: clbits.to_vec(),
+                };
+                for (kind, qubits, params) in h.on_decode(&event)? {
+                    state.apply_gate(kind, &qubits, &params)?;
+                }
+            } else {
+                since_decode.clear();
+            }
+        } else {
+            unreachable!("unknown opcode in validated circuit");
+        }
+    }
+    Ok(NoisySegment { outcomes, faults })
+}
+
+/// Result of a noisy simulation on the stabilizer simulator.
+#[derive(Clone, Debug)]
+pub struct NoisyStabilizerSimulation {
+    /// Final stabilizer tableau.
+    pub state: StabilizerState,
+    /// Recorded measurement outcomes (reported, i.e. after measurement flips).
+    pub outcomes: Vec<MeasurementOutcome>,
+    /// Every injected fault in execution order.
+    pub faults: Vec<Fault>,
+}
+
+/// Run `circuit` with stochastic faults from `model` on the stabilizer
+/// simulator, tracking classical bits and `if` guards exactly like
+/// [`run_noisy`]. Only Clifford circuits are supported.
+///
+/// Fault sampling and RNG consumption mirror the statevector runner, so for a
+/// Clifford circuit the same seed yields the same `outcomes` and `faults` in
+/// both simulators.
+pub fn run_noisy_stabilizer(
+    circuit: &Circuit,
+    model: &NoiseModel,
+    rng: &mut impl Rng,
+) -> Result<NoisyStabilizerSimulation, NoiseError> {
+    model.validate()?;
+    let mut state = StabilizerState::new(circuit.num_qubits());
+    let mut clbits = vec![false; circuit.num_clbits() as usize];
+    let segment =
+        run_noisy_stabilizer_segment_with(&mut state, &mut clbits, circuit, model, rng, None)?;
+    Ok(NoisyStabilizerSimulation {
+        state,
+        outcomes: segment.outcomes,
+        faults: segment.faults,
+    })
+}
+
+/// Run one fragment of a Clifford circuit with faults on an existing
+/// stabilizer state.
+///
+/// `state` must have the same width as `circuit`, and `clbits` must cover
+/// every classical bit the fragment reads or writes. Fragments must not split
+/// an `if ... endif` region. This is the stabilizer counterpart of
+/// [`run_noisy_segment`] for scalable memory experiments.
+pub fn run_noisy_stabilizer_segment(
+    state: &mut StabilizerState,
+    clbits: &mut [bool],
+    circuit: &Circuit,
+    model: &NoiseModel,
+    rng: &mut impl Rng,
+) -> Result<NoisySegment, NoiseError> {
+    run_noisy_stabilizer_segment_with(state, clbits, circuit, model, rng, None)
+}
+
+/// Like [`run_noisy_stabilizer_segment`], but invokes `handler` at every
+/// `decode` node and applies the correction gates it returns.
+///
+/// Noise semantics match [`run_noisy_segment_with`]: gate faults are Pauli
+/// errors applied after the gate, measurement flips invert only the reported
+/// outcome, reset flips apply X after the reset, and corrections are applied
+/// fault-free.
+pub fn run_noisy_stabilizer_segment_with(
+    state: &mut StabilizerState,
+    clbits: &mut [bool],
+    circuit: &Circuit,
+    model: &NoiseModel,
+    rng: &mut impl Rng,
+    mut handler: Option<&mut dyn DecodeHandler>,
+) -> Result<NoisySegment, NoiseError> {
+    model.validate()?;
+    assert_eq!(
+        state.num_qubits(),
+        circuit.num_qubits(),
+        "segment state width must match the fragment"
+    );
+    assert!(
+        clbits.len() >= circuit.num_clbits() as usize,
+        "clbit record must cover the fragment"
+    );
+    let mut outcomes = Vec::new();
+    let mut faults = Vec::new();
+    let mut since_decode: Vec<MeasurementOutcome> = Vec::new();
+    let mut skip_depth = 0usize;
+    for node in circuit.iter() {
+        if node.op.is_if() {
+            if skip_depth > 0 {
+                skip_depth += 1;
+            } else if let Some(cond) = node.condition {
+                if !qcc_sim::condition_holds(&cond, clbits) {
+                    skip_depth = 1;
+                }
+            }
+            continue;
+        }
+        if node.op.is_end_if() {
+            skip_depth = skip_depth.saturating_sub(1);
+            continue;
+        }
+        if skip_depth > 0 {
+            continue;
+        }
+        if let Some(kind) = node.op.as_gate() {
+            state.apply_gate(kind, node.qubits, node.params)?;
+            if let Some(fault) = sample_gate_faults(model, node.qubits, rng) {
+                if let FaultKind::Pauli(ref paulis) = fault {
+                    for &(q, ch) in paulis {
+                        let kind = match ch {
+                            'X' => GateKind::X,
+                            'Y' => GateKind::Y,
+                            'Z' => GateKind::Z,
+                            _ => continue,
+                        };
+                        state.apply_gate(kind, &[q], &[])?;
+                    }
+                }
+                faults.push(Fault {
+                    node: node.id,
+                    kind: fault,
+                });
+            }
+        } else if node.is_measure() {
+            let q = node.qubits[0];
+            let c = node.clbits[0];
+            let true_outcome = state.measure(q, rng);
+            let flipped =
+                model.measurement_flip > 0.0 && rng.random::<f64>() < model.measurement_flip;
+            let reported = true_outcome ^ flipped;
+            if flipped {
+                faults.push(Fault {
+                    node: node.id,
+                    kind: FaultKind::MeasurementFlip { clbit: c },
+                });
+            }
+            clbits[c as usize] = reported;
+            let record = MeasurementOutcome {
+                qubit: q,
+                clbit: c,
+                outcome: reported,
+            };
+            outcomes.push(record);
+            since_decode.push(record);
+        } else if node.is_reset() {
+            let q = node.qubits[0];
+            state.reset(q, rng);
+            if model.reset_flip > 0.0 && rng.random::<f64>() < model.reset_flip {
+                state.apply_gate(GateKind::X, &[q], &[])?;
                 faults.push(Fault {
                     node: node.id,
                     kind: FaultKind::ResetFlip { qubit: q },

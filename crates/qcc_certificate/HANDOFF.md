@@ -2,7 +2,7 @@
 
 **Purpose:** give an agent everything needed to continue the certificate-carrying decoder work in the qcc compiler without re-deriving it from session history.
 
-**Status:** certificate levels 0-4 have working implementations and tests: record/invariants/CRCs (level 0/2), dual-bound records (level 1), statistical interval records (level 3), fault-event records (level 4). Certificate decode points are wired through the compiler and simulators: a `DECODE` IR opcode with a `CertPolicy` side table, JSON and binary v2 formats, routing/lowering/scheduling support, a CLI `--certify` manifest, and `DecodeHandler` callbacks in the statevector, stabilizer and noisy runners (`docs/decisions.md` D19). Program-driven controller experiments live in `tests/program_controller.rs` (single-shot) and `tests/repeated_round.rs` (repeated-round memory with per-round decode points). Production streaming, FPGA work, measurement-error-aware certificates and the composed decoder-failure budget do **not** exist. The level-1 dual is the nearest-defect matching dual (not full LP); level-3 records use sampled class intervals only; level-4 conversion is from the record bit-flip sweep. `qcc-decode::SpacetimeDecoder` handles measurement errors in repeated rounds, its class-aware mode (`decode_classified`) tracks per-class minimum weight and matching multiplicity, and `src/spacetime.rs` wraps it in a level-2 class certificate (`SpacetimeCertifiedDecoder`). `queue.rs` models decode backlog.
+**Status:** certificate levels 0-4 have working implementations and tests: record/invariants/CRCs (level 0/2), dual-bound records (level 1), statistical interval records (level 3), fault-event records (level 4). Certificate decode points are wired through the compiler and simulators: a `DECODE` IR opcode with a `CertPolicy` side table, JSON and binary v2 formats, routing/lowering/scheduling support, a CLI `--certify` manifest, and `DecodeHandler` callbacks in the statevector, stabilizer and noisy runners (`docs/decisions.md` D19). Program-driven controller experiments live in `tests/program_controller.rs` (single-shot) and `tests/repeated_round.rs` (repeated-round memory with per-round decode points). Production streaming, FPGA work, measurement-error-aware certificates and the composed decoder-failure budget do **not** exist. The level-1 dual is the nearest-defect matching dual (not full LP); level-3 records use sampled class intervals only; level-4 conversion is from the record bit-flip sweep. `qcc-decode::SpacetimeDecoder` handles measurement errors in repeated rounds, its class-aware mode (`decode_classified`) tracks per-class minimum weight and matching multiplicity, and `src/spacetime.rs` wraps it in a level-2 class certificate (`SpacetimeCertifiedDecoder`). `qcc-decode::CssSpacetimeDecoder` adds combined X/Z decoding for graphlike CSS codes under depolarising noise. The stabilizer simulator now has a real-noise runner (`qcc_qec::noise::run_noisy_stabilizer_segment_with`), used by `tests/circuit_noise.rs` for circuit-level repetition(3/5/7) scaling with certificates. `queue.rs` models decode backlog, and `benches/decode_queue.rs` feeds measured wall-clock decode service times (at an assumed 1 GHz clock) into it.
 
 **Repo:** `/Users/karthi/qcc` (Rust workspace, `main` branch).
 **Crate:** `crates/qcc_certificate`, package name `qcc-certificate`.
@@ -13,8 +13,8 @@
 
 ```sh
 cd /Users/karthi/qcc
-cargo test -p qcc-certificate                 # 63 tests (unit + controller, repeated-round, measurement-error, spacetime certificate, dual, statistical, fault, queue tests)
-cargo test --workspace --all-features        # 364 tests at handoff
+cargo test -p qcc-certificate                 # 66 tests (unit + controller, repeated-round, measurement-error, spacetime certificate, circuit-noise, measured-latency, dual, statistical, fault, queue tests)
+cargo test --workspace --all-features        # 375 tests at handoff
 cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo fmt --all -- --check
 ```
@@ -72,7 +72,7 @@ All paths relative to `crates/qcc_certificate/`.
 
 ### `src/queue.rs` — decode queue
 
-- `simulate_queue(service_cycles, QueueConfig)`: deterministic FIFO queue with arrival interval, parallel servers, deadline; `QueueReport` with makespan, max backlog, wait/latency percentiles, deadline misses, stability.
+- `simulate_queue(service_cycles, QueueConfig)`: deterministic FIFO queue with arrival interval, parallel servers, deadline; `QueueReport` with makespan, max backlog, wait/latency percentiles, deadline misses, stability. Service cycles can be modelled certificate costs or measured wall-clock decoder times (`benches/decode_queue.rs`: batches timed with `Instant`, converted at an assumed 1 GHz clock).
 
 ### `src/harness.rs` — level-3 records
 
@@ -84,6 +84,8 @@ All paths relative to `crates/qcc_certificate/`.
 - `tests/program_controller.rs`: program-driven loop on a hand-built three-qubit repetition memory circuit with a `decode` node; `CertController` implements `DecodeHandler`, calls `CertifiedDecoder`, reads status/gap, and commits, escalates or flags.
 - `tests/measurement_errors.rs`: repeated-round circuit with ancilla pre-measurement flips; `SpacetimeController` (decoder in `qcc-decode::SpacetimeDecoder`) vs `CertifiedSpacetimeController` (class-aware `SpacetimeCertifiedDecoder`, level-2 certificate) vs `SpatialController` vs unprotected. 1000 trials at p_data=0.01, p_meas=0.05: 38 unprotected vs 27 spatial vs 3 spacetime vs 3 class-aware failures; none of the failing shots had an ambiguous (weight-tied) certificate, so the residual is a min-weight/model failure, not a degeneracy tie. The improvement from multiplicity tie-breaking is shown on the 4x4 toric Monte Carlo in `qcc-decode/tests/spacetime.rs` (20 plain vs 15 class-aware failures per 1000 trials, 33 ties, 21 corrections changed, 5 >12-defect fallbacks).
 - `tests/spacetime_certificate.rs`: repetition data/measurement errors get `OPTIMAL` level-2 certificates with checked CRCs and margins; 4x4 toric equal-weight degeneracy (5 vs 1 matchings) is `AMBIGUOUS` with `CLASS_AMBIGUOUS` and zero margin; unique toric class is `OPTIMAL` with a positive margin; `model_id` determinism and cost/round/hyperedge rejection.
+- `tests/circuit_noise.rs`: circuit-level repetition memories under real `NoiseModel::uniform(0.03)` faults (2q depolarising CNOTs, measurement flips, reset flips) on the noisy stabilizer runner. 1000 trials per distance, rounds=4: certified failures 38 (d=3), 15 (d=5), 3 (d=7); plain spacetime 91/26/3; ambiguous certificates 99/24/7; 1 >12-defect fallback at d=7. A noiseless control is `OPTIMAL` with zero faults. The uncorrected readout baseline (84/85/87) is dominated by data-readout flips and is not distance-protected.
+- `tests/measured_latency.rs`: times real plain and certified spacetime decodes on repetition(5) 2-defect slices, converts to cycles at an assumed 1 GHz clock, feeds `simulate_queue`, and checks queue accounting identities (mean service, latency = wait + service, stability). Structural assertions only, so CI timing noise cannot flake it.
 - `tests/repeated_round.rs`: repeated-round memory experiment. Generic CSS Z-check syndrome-extraction circuit with one ancilla per check and a `decode` node per round; `RoundController` reconstructs the current syndrome as the cumulative XOR of `detection_events` over the round history, decodes with `CertifiedDecoder<GreedyMatchingDecoder>` (repetition) or `CertifiedDecoder<LookupDecoder>` (Steane), writes the modelled latency into `Certificate.latency_cycles`, and commits / escalates / aborts / flags `STATUS_TIMEOUT`. Covers GreedyMatchingDecoder through `CertifiedDecoder`, per-round latency, timeout and escalation, and a 1000-trial data-X-error suppression test.
 
 ### How correctness is established
@@ -113,8 +115,9 @@ All paths relative to `crates/qcc_certificate/`.
 - Measurement-error-aware level-1/3 certificates: the spacetime wrapper emits a level-2 class record only; there is no level-1 dual or level-3 statistical record over time, and repeated-round experiments still use idealised extraction.
 - Exact partition-function maximum-likelihood spacetime decoding: `decode_classified` is a degenerate minimum-weight class decoder (per-class minimum weight and matching multiplicity), capped at 6 logical qubits and 12 defects.
 - Production streaming / windowed decoding; the repeated-round tests use idealised extraction (data X errors plus ancilla measurement flips, final readout perfect).
-- Measured latency: `latency_cycles` in controller tests and the queue are a deterministic cost model.
-- FPGA/hardware interfaces, cycle-accurate certificate latency, composed decoder-failure budget, multi-parameter reliability intervals.
+- Hardware latency: `latency_cycles` in controller tests is a deterministic cost model. The `decode_queue` bench and `measured_latency` test time real decodes on one host and convert at an assumed 1 GHz clock, but these are host wall-clock numbers (allocation-heavy, unoptimised), not hardware cycles; there is no FPGA or cycle-accurate interface.
+- Circuit-level threshold claims: `tests/circuit_noise.rs` is a uniform-noise stabilizer simulation (no leakage, no decoded mid-circuit feedback); toric results are code-capacity Monte Carlo (L=3/5/7, 15/2/0 failures per 1000 trials at p=0.03), not a circuit-level toric threshold.
+- Combined CSS certificates: `CssSpacetimeDecoder` decodes X and Z sectors independently and the certificate wrapper covers single-sector class-aware decisions; there is no combined two-sector certificate record yet.
 
 Open questions that must stay hypotheses with gates, not premises: whether a matching dual gap predicts logical failure at useful AUC; whether class-interval composition is practical on BB codes; whether the certificate fits the cycle budget; whether decoder hardware faults matter at realistic upset rates; whether reliability intervals are non-vacuous.
 
@@ -122,11 +125,11 @@ Open questions that must stay hypotheses with gates, not premises: whether a mat
 
 ## 5. Suggested next steps
 
-1. **Realistic noise and scaling (next, Phase C):** move the decoder and certificate experiments from idealised data-X plus measurement-flip circuits to the real `NoiseModel` path (measurement flips, depolarising gates, reset errors), add Z-error decoding for depolarising CSS noise, move to repetition(5/7)/toric codes for distance-scaling curves, and measure real decoder service times to feed the queue.
-2. **Tighter level-1 dual and scaling:** replace the greedy fallback above 16 defects with cluster decomposition or branch-and-bound using the dual bound; tighten the dual with blossom/odd-set variables; test on repetition(5/7) and toric codes.
-3. **Measurement-error-aware certificates:** extend spacetime decisions beyond the level-2 class wrapper to level-1 dual and level-3 statistical records; add Z-error decoding for depolarising noise (shared with Phase C).
-4. **Level-3 side table and level-4 campaigns:** per-class interval side record keyed by `parent_id`; seeded decoder-state fault injection (matching state, messages, stale data, timeouts from the queue) producing `FaultEvent` logs and Wilson intervals.
-5. **Measured latency and BB codes:** measure real decoder service times and feed the queue; then add a hyperedge-capable BP/OSD decoder for BB codes. Keep `docs/decisions.md` (D18-D20) updated, and record negative results.
+1. **Tighter level-1 dual and scaling (next, Phase B):** replace the greedy fallback above 16 defects with cluster decomposition or branch-and-bound using the dual bound; tighten the dual with blossom/odd-set variables; test on repetition(5/7) and toric codes.
+2. **Level-3 side table and level-4 campaigns (Phase B):** per-class interval side record keyed by `parent_id`; seeded decoder-state fault injection (matching state, messages, stale data, timeouts from the queue) producing `FaultEvent` logs and Wilson intervals; then compose the decoder-failure budget with the queue.
+3. **Measurement-error-aware level-1/3 certificates:** extend spacetime decisions beyond the level-2 class wrapper to level-1 dual and level-3 statistical records, including a two-sector CSS certificate and per-class classes for both X and Z sectors.
+4. **Decoder speed and BB codes:** the measured-latency bench shows class-aware spacetime decode at ~2-30 us per call (allocation-heavy Dijkstra); optimise the class-aware DP (integer/graph reuse, avoid per-call allocation) before making cycle-budget claims, then add a hyperedge-capable BP/OSD decoder for BB codes.
+5. **Circuit-level depth:** add decoded mid-circuit feedback, leakage/reset-aware noise, and circuit-level toric/Shor scaling studies. Keep `docs/decisions.md` (D18-D22) updated, and record negative results.
 
 ---
 

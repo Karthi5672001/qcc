@@ -31,7 +31,9 @@ pub use layout::{LayoutError, QecLayout};
 pub use logical::{LKind, LOp, LOpId, LOpRef, LogicalCircuit, LogicalError, PauliLabel};
 pub use lower::{LowerError, Lowered, lower, scratch_clbits};
 pub use noise::{
-    Fault, FaultKind, NoiseError, NoiseModel, NoisySegment, NoisySimulation, run_noisy,
-    run_noisy_segment, sample_faults,
+    Fault, FaultKind, NoiseError, NoiseModel, NoisySegment, NoisySimulation,
+    NoisyStabilizerSimulation, run_noisy, run_noisy_segment, run_noisy_segment_with,
+    run_noisy_stabilizer, run_noisy_stabilizer_segment, run_noisy_stabilizer_segment_with,
+    sample_faults,
 };
 pub use pauli::{PauliError, PauliString};

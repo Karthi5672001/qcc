@@ -15,3 +15,7 @@ rand.workspace = true
 [dev-dependencies]
 qcc-sim = { path = "../qcc-sim" }
 rand_chacha.workspace = true
+
+[[bench]]
+name = "decode_queue"
+harness = false

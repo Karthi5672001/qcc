@@ -150,6 +150,7 @@ To add a pass: implement `Pass`, use analyses where available, emit a `RewritePl
 - `lower`: encoders with RREF pivot corrections, transversal gates, ancilla-based logical Pauli measurement, conditional reset feedback; verified against a dense logical simulator and the statevector simulator.
 - Magic states: `T`/`Tdg` by injection and gate teleportation.
 - `NoiseModel`: 1q/2q depolarising, bit/phase flips, measurement flips, reset errors; deterministic `sample_faults` and in-line noisy simulation that respects guards.
+- Noisy stabilizer simulation: `run_noisy_stabilizer`, `run_noisy_stabilizer_segment_with` mirror the statevector noisy runners on `StabilizerState` (same fault sampling and RNG consumption; identical outcomes and faults on Clifford circuits), enabling circuit-level memory experiments beyond statevector width.
 
 ---
 
@@ -164,6 +165,7 @@ To add a pass: implement `Pass`, use analyses where available, emit a `RewritePl
 - Hyperedge codes (e.g. Steane) are rejected by the graph decoder with a clear error.
 - `SpacetimeDecoder`: repeated-round detector-graph decoder. Detector slices `0..=rounds` (noisy rounds plus final perfect syndrome); spacelike edges are data errors and timelike edges are measurement errors; exact minimum-weight matching over the defect set (DP up to 16 defects, greedy fallback), optional per-edge costs, returns data correction, measurement flips and weight. Used by `tests/measurement_errors.rs` with ancilla pre-measurement flips, compared against a naive per-round spatial controller.
 - `SpacetimeDecoder::decode_classified`: class-aware degenerate mode. A per-source Dijkstra over `(vertex, logical class)` states finds the minimum cost and number of shortest paths per class between each pair of defects and the boundary; the defect-matching DP keeps per-class minimum weight and matching multiplicity. The chosen class minimizes weight, then breaks ties by multiplicity and class id. Exact for at most 12 defects and 6 logical qubits on graphlike CSS codes; not a partition-function ML decoder. On the 4x4 toric code Monte Carlo test it reduced logical failures from 20 to 15 per 1000 trials by breaking 33 equal-weight ties (21 corrections changed, 5 >12-defect fallbacks).
+- `CssSpacetimeDecoder`: combined X/Z spacetime decoder for graphlike CSS codes with both check types. Runs one spacetime decoder per error type on the same full-syndrome slices and combines corrections into one Pauli string (`Y` where both apply). The sectors are independent (standard CSS decomposition, ignores Y correlations). Tested on Shor `[[9,1,3]]`: depolarizing data noise plus measurement flips p=0.02, 1000 trials -> uncorrected 291 vs CSS spacetime 46 failures; toric code-capacity p=0.03 -> L=3/5/7 = 15/2/0 failures per 1000 trials.
 
 ---
 
@@ -180,6 +182,7 @@ To add a pass: implement `Pass`, use analyses where available, emit a `RewritePl
 - `fault`: level-4 32-byte `FaultEvent` record (event id, round, fault class, location, detection, impact, latency delta, gap before/after, syndrome CRC), little-endian round trip with enum validation, `fault_events_from_record_sweep` (maps record bit flips to detected/silent and logical/no-impact events), `FaultSummary`, `wilson_interval`.
 - `queue`: deterministic FIFO decode queue (`simulate_queue`): arrival interval, parallel servers, deadline; reports makespan, max backlog, mean/max/p99 wait and latency, deadline misses, stability.
 - `manifest`: parser for the `qcc compile --certify` sidecar.
+- Measured latency: `benches/decode_queue.rs` times real decodes (plain and certified spacetime on repetition(5)/toric(4x4) slices), converts to cycles at an assumed 1 GHz reference clock, and feeds `simulate_queue`; `tests/measured_latency.rs` exercises the same path in CI with structural assertions. Release measurements on the development host: repetition(5) plain 2 defects ~0.83-0.99 us, certified 2 defects ~1.9-2.2 us, certified 4 defects ~14-17 us, toric(4x4) tie ~25-30 us. At a 1 us round the class-aware decoder is unstable in the queue; these are host wall-clock numbers, not hardware cycles.
 - Not implemented: level-3 per-class interval side tables, level-3 records from decoder-estimated weights (only sampled class intervals), measurement-error-aware level-1/3 certificates (the spacetime wrapper emits level-2 class records only), production hardware streaming, FPGA, composed budget, multi-parameter reliability intervals.
 - The certificate never changes the correction; version bumps on schema change; seeded determinism.
 
@@ -211,7 +214,7 @@ logical block:
   manifest; `--decode-deadline`, `--decoder-id`, `--escalate-to`, `--model-id`,
   `--gap-threshold`, `--decode-duration` configure the policy. QASM 2 output
   refuses decode nodes; use JSON or binary.
-- Controller tests: `tests/controller.rs` (host loop, segmented encode/readout, commit/escalate/abort), `tests/program_controller.rs` (single-shot `decode`-node handler), `tests/repeated_round.rs` (per-round decode points, latency feedback, timeout/escalation), `tests/measurement_errors.rs` (measurement errors, spacetime detection-event decoding vs naive spatial vs class-aware certified), `tests/spacetime_certificate.rs` (optimal/ambiguous spacetime certificates, toric degeneracy, model ids), plus `dual_bound.rs`, `statistical_record.rs`, `fault_events.rs` and `queue_backlog.rs`.
+- Controller tests: `tests/controller.rs` (host loop, segmented encode/readout, commit/escalate/abort), `tests/program_controller.rs` (single-shot `decode`-node handler), `tests/repeated_round.rs` (per-round decode points, latency feedback, timeout/escalation), `tests/measurement_errors.rs` (measurement errors, spacetime detection-event decoding vs naive spatial vs class-aware certified), `tests/spacetime_certificate.rs` (optimal/ambiguous spacetime certificates, toric degeneracy, model ids), `tests/circuit_noise.rs` (real `NoiseModel` circuit-level repetition(3/5/7) scaling with certificates), `tests/measured_latency.rs` (measured decode service times into the queue), plus `dual_bound.rs`, `statistical_record.rs`, `fault_events.rs` and `queue_backlog.rs`.
 
 ---
 
@@ -257,6 +260,7 @@ cargo bench -p qcc-parse --bench parse_scale
 cargo bench -p qcc-opt --bench peephole_scale
 cargo bench -p qcc-sched --bench schedule_scale
 cargo bench -p qcc-format --bench format_scale
+cargo bench -p qcc-certificate --bench decode_queue
 ```
 
 CLI:
@@ -292,7 +296,8 @@ Toolchain: Rust edition 2024, `rust-version = 1.85` (workspace), pinned by `rust
 - Colour-code decoding is not implemented.
 - The graph matching and spacetime decoders reject hyperedge codes; Steane needs the lookup decoder.
 - Certificate levels 1-4 exist as reference implementations (nearest-defect dual, exact small-code classes, class-aware spacetime classes, sampled class intervals, record-sweep fault events); full LP/blossom duals, per-class interval side tables, measurement-error-aware level-1/3 certificates, measured latency/FPGA work and the composed budget are not implemented.
-- The exact class oracle is capped at 9 qubits.
+- The exact class oracle is capped at 9 qubits; class-aware spacetime decoding is capped at 6 logical qubits and 12 defects (single-sector), and combined CSS decoding treats X and Z sectors independently.
+- Circuit-level experiments use stabilizer simulation with a uniform noise model (no leakage, no decoded mid-circuit feedback), not a full threshold study. Latency bench numbers are host wall-clock converted at an assumed 1 GHz clock, not hardware cycles.
 - qcc is a research prototype at v0.1.0; do not compare its optimisation quality to production compilers without measurements.
 
 ---
