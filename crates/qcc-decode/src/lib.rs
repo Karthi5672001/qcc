@@ -9,6 +9,8 @@
 //!   [`qcc_qec::StabilizerCode`].
 //! * [`detection_events`] converts a sequence of syndrome rounds into the
 //!   detection events a matching-style decoder consumes.
+//! * [`SpacetimeDecoder`] decodes repeated-round detection events with
+//!   data-error (spacelike) and measurement-error (timelike) edges.
 //!
 //! # Syndrome convention
 //!

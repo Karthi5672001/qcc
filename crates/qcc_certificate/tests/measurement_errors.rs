@@ -169,7 +169,7 @@ fn fails(
         .count()
         % 2
         == 1;
-    let logical_bit = correction.map_or(false, |c| !c.commutes_with(lz));
+    let logical_bit = correction.is_some_and(|c| !c.commutes_with(lz));
     measured ^ logical_bit
 }
 

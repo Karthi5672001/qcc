@@ -2,7 +2,7 @@
 
 **Purpose:** give an agent everything needed to continue the certificate-carrying decoder work in the qcc compiler without re-deriving it from session history.
 
-**Status:** the C1–C4 slice exists and is tested. Certificate decode points are now wired through the compiler and simulators: a `DECODE` IR opcode with a `CertPolicy` side table, JSON and binary v2 formats, routing/lowering/scheduling support, a CLI `--certify` manifest, and `DecodeHandler` callbacks in the statevector, stabilizer and noisy runners (`docs/decisions.md` D19). Program-driven controller experiments live in `tests/program_controller.rs` (single-shot) and `tests/repeated_round.rs` (repeated-round memory with per-round decode points). Levels 1 (matching/LP dual bounds), 3 (statistical certificates from real estimates), 4 (fault-event records), production streaming and FPGA work do **not** exist. Do not describe them as implemented.
+**Status:** certificate levels 0-4 have working implementations and tests: record/invariants/CRCs (level 0/2), dual-bound records (level 1), statistical interval records (level 3), fault-event records (level 4). Certificate decode points are wired through the compiler and simulators: a `DECODE` IR opcode with a `CertPolicy` side table, JSON and binary v2 formats, routing/lowering/scheduling support, a CLI `--certify` manifest, and `DecodeHandler` callbacks in the statevector, stabilizer and noisy runners (`docs/decisions.md` D19). Program-driven controller experiments live in `tests/program_controller.rs` (single-shot) and `tests/repeated_round.rs` (repeated-round memory with per-round decode points). Production streaming, FPGA work, measurement-error-aware certificates and the composed decoder-failure budget do **not** exist. The level-1 dual is the nearest-defect matching dual (not full LP); level-3 records use sampled class intervals only; level-4 conversion is from the record bit-flip sweep.
 
 **Repo:** `/Users/karthi/qcc` (Rust workspace, `main` branch).
 **Crate:** `crates/qcc_certificate`, package name `qcc-certificate`.
@@ -13,8 +13,8 @@
 
 ```sh
 cd /Users/karthi/qcc
-cargo test -p qcc-certificate                 # 31 tests (unit + controller + program_controller + repeated_round)
-cargo test --workspace --all-features        # 319 tests at handoff
+cargo test -p qcc-certificate                 # 58 tests (unit + controller, repeated-round, measurement-error, dual, statistical, fault, queue tests)
+cargo test --workspace --all-features        # 354 tests at handoff
 cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo fmt --all -- --check
 ```
@@ -58,10 +58,27 @@ All paths relative to `crates/qcc_certificate/`.
 
 - `parse_manifest(json) -> Result<CertManifest, String>` reads the sidecar written by `qcc compile --certify` (`cert_schema` 1, `decode_points` array with `node_index`, `qubits`, and the `CertPolicy` fields). Schema-specific, no JSON dependency; rejects unsupported schema and malformed fields.
 
+### `src/dual.rs` — level-1 dual bounds
+
+- `DualCertifiedDecoder<D>` wraps a graphlike CSS decoder and emits a `LEVEL_DUAL` record from `DecoderGraph::dual_lower_bound` (nearest-defect dual of the matching relaxation). Costs are weight units; `primal_cost` = correction weight, `dual_bound` = lower bound, `gap = primal - dual`; `OPTIMAL` iff gap zero and residual ok, else `BOUNDED`.
+
+### `src/fault.rs` — level-4 fault events
+
+- 32-byte `FaultEvent` (`event_id`, `round_id`, `fault_class`, `location`, `detection`, `impact`, `latency_delta`, `reserved`, `gap_before`, `gap_after`, `syndrome_crc`), explicit LE round trip, enums `FaultClass` (Memory, Message, StaleData, Control, Timeout, Interface), `FaultDetection` (Detected, Silent), `FaultImpact` (None, Corrected, Logical), `fault_events_from_record_sweep`, `FaultSummary` with `wilson_interval`.
+
+### `src/queue.rs` — decode queue
+
+- `simulate_queue(service_cycles, QueueConfig)`: deterministic FIFO queue with arrival interval, parallel servers, deadline; `QueueReport` with makespan, max backlog, wait/latency percentiles, deadline misses, stability.
+
+### `src/harness.rs` — level-3 records
+
+- `IntervalCertificate::best_class`, `margin_lower_bound`; `interval_certificate_record(code, intervals, chosen_class, syndrome, correction, model_id, deadline)` builds a validated CRC-bound `LEVEL_RELIABILITY` record (`BOUNDED` when the chosen class is the separated best, `AMBIGUOUS` otherwise, `UNVERIFIED` on residual mismatch).
+
 ### Controller experiments (tests)
 
 - `tests/controller.rs`: host-loop segmented encode/readout experiment with `CertPolicy`-like enum (`AlwaysCommit`, `CertGated`, `AbortOnAmbiguous`, `DeadlineAware`), simulated latency cost, and a toy `decode`-node handler.
 - `tests/program_controller.rs`: program-driven loop on a hand-built three-qubit repetition memory circuit with a `decode` node; `CertController` implements `DecodeHandler`, calls `CertifiedDecoder`, reads status/gap, and commits, escalates or flags.
+- `tests/measurement_errors.rs`: repeated-round circuit with ancilla pre-measurement flips; `SpacetimeController` (decoder in `qcc-decode::SpacetimeDecoder`) vs `SpatialController` vs unprotected. 1000 trials at p_data=0.01, p_meas=0.05: 38 vs 27 vs 3 failures.
 - `tests/repeated_round.rs`: repeated-round memory experiment. Generic CSS Z-check syndrome-extraction circuit with one ancilla per check and a `decode` node per round; `RoundController` reconstructs the current syndrome as the cumulative XOR of `detection_events` over the round history, decodes with `CertifiedDecoder<GreedyMatchingDecoder>` (repetition) or `CertifiedDecoder<LookupDecoder>` (Steane), writes the modelled latency into `Certificate.latency_cycles`, and commits / escalates / aborts / flags `STATUS_TIMEOUT`. Covers GreedyMatchingDecoder through `CertifiedDecoder`, per-round latency, timeout and escalation, and a 1000-trial data-X-error suppression test.
 
 ### How correctness is established
@@ -86,12 +103,12 @@ All paths relative to `crates/qcc_certificate/`.
 
 ## 4. What does *not* exist (do not claim otherwise)
 
-- Matching / LP dual bounds (level 1).
-- Statistical reliability intervals stored in the record (level 3) beyond the harness simulation.
-- The 32-byte fault-event record and fault classification (level 4).
-- Production streaming / windowed decoding; the repeated-round test uses idealised syndrome extraction (noiseless ancillas, data X errors only, X-only Pauli channel, no measurement errors or spacetime matching decoder).
-- Measured latency: `latency_cycles` in the controller tests is a deterministic cost model; `qcc-sched`'s `decode_duration` is modelled too.
-- FPGA/hardware interfaces, cycle-accurate certificate latency, composed budget experiments.
+- Full LP/blossom dual bounds: the level-1 dual is the cheap nearest-defect matching dual.
+- Per-class interval side tables for level-3 records (the 48-byte record stores only a conservative margin bound, confidence and ESS).
+- Measurement-error-aware level-2/3 certificates (spacetime decoding is a standalone decoder without a certificate wrapper).
+- Production streaming / windowed decoding; the repeated-round tests use idealised extraction (data X errors plus ancilla measurement flips, final readout perfect).
+- Measured latency: `latency_cycles` in controller tests and the queue are a deterministic cost model.
+- FPGA/hardware interfaces, cycle-accurate certificate latency, composed decoder-failure budget, multi-parameter reliability intervals.
 
 Open questions that must stay hypotheses with gates, not premises: whether a matching dual gap predicts logical failure at useful AUC; whether class-interval composition is practical on BB codes; whether the certificate fits the cycle budget; whether decoder hardware faults matter at realistic upset rates; whether reliability intervals are non-vacuous.
 

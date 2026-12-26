@@ -157,7 +157,7 @@ impl SpacetimeDecoder {
 
         // Spacelike edges: data errors can occur in every slice, including the
         // final perfect readout slice.
-        for q in 0..n {
+        for (q, &cost) in data_costs.iter().enumerate() {
             let mut endpoints: Vec<usize> = Vec::new();
             for (node, &sidx) in syndrome_index.iter().enumerate() {
                 let s = &code.stabilizers()[sidx];
@@ -165,7 +165,6 @@ impl SpacetimeDecoder {
                     endpoints.push(node);
                 }
             }
-            let cost = data_costs[q];
             match endpoints.len() {
                 0 => {}
                 1 => {

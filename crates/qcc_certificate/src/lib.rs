@@ -11,17 +11,19 @@
 //!   layout, invariants, fixed-point helpers, and CRC-32 integrity checks.
 //! * [`exact`] enumerates all Pauli errors of small codes to compute exact
 //!   logical-class probabilities, the exact ML class and margin, and
-//!   [`exact::CertifiedDecoder`], which attaches such a certificate to any
+//!   [`exact::CertifiedDecoder`], which attaches a level-2 certificate to any
 //!   [`qcc_decode::Decoder`] correction.
-//!
-//! This is the C1–C4 slice of the certificate design: record, invariants,
-//! residual/class certificates from exact enumeration. Dual bounds from
-//! matching, statistical reliability intervals, fault-event records, and
-//! escalation policies are future work.
+//! * [`dual`] attaches level-1 certificates from a feasible dual of the
+//!   matching relaxation (weight cost interval and certified gap).
+//! * [`harness`] provides level-3 statistical intervals and the record fault
+//!   sweep; [`fault`] provides level-4 fault-event records and summaries.
+//! * [`manifest`] parses the CLI `--certify` sidecar; [`queue`] is a
+//!   deterministic decode queue for latency-tail and backlog experiments.
 
 pub mod certificate;
 pub mod dual;
 pub mod exact;
+pub mod fault;
 pub mod harness;
 pub mod manifest;
 pub mod queue;
@@ -37,9 +39,13 @@ pub use exact::{
     CertifiedDecoder, ExactSummary, MAX_EXACT_QUBITS, PauliChannel, exact_class_weights,
     logical_class,
 };
+pub use fault::{
+    FAULT_EVENT_SIZE, FaultClass, FaultDetection, FaultError, FaultEvent, FaultImpact,
+    FaultSummary, fault_events_from_record_sweep, wilson_interval,
+};
 pub use harness::{
-    CoverageReport, FaultClass, FaultSweep, IntervalCertificate, coverage_experiment,
-    record_fault_sweep, sampled_interval_certificate,
+    CoverageReport, FaultSweep, IntervalCertificate, RecordFaultClass, coverage_experiment,
+    interval_certificate_record, record_fault_sweep, sampled_interval_certificate,
 };
 pub use manifest::{CertManifest, ManifestDecodePoint, parse_manifest};
 pub use queue::{QueueConfig, QueueReport, simulate_queue};

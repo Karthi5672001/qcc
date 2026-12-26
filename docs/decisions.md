@@ -489,3 +489,42 @@ Decode nodes must remain fences for every optimisation and routing pass. Any
 new pass must copy the policy table before emitting decode nodes with the same
 side-table indices. Hardware latency is still modelled (`decode_duration`,
 fixed-point `latency_cycles`), not measured.
+
+
+## D20. Certificate levels 1, 3, 4 and the decode queue
+
+**Decision.** Certificate levels beyond the exact level-2 class record are
+implemented as separate, small modules in `qcc-certificate`:
+* **Level 1 (`dual.rs`)** — `DualCertifiedDecoder` wraps a graphlike CSS
+  decoder and derives a feasible dual of the matching relaxation from
+  `DecoderGraph::dual_lower_bound`: each defect gets
+  `y = min(0.5 * nearest-other-defect distance, boundary distance)`. Costs are
+  correction-weight units; `primal_cost` is the returned correction weight,
+  `dual_bound` the sum of `y`, and the gap is their difference. Exact for one
+  or two defects; loose for larger sets; never above the true minimum.
+* **Level 3 (`harness.rs`)** — `interval_certificate_record` turns per-class
+  Hoeffding intervals into a validated, CRC-bound `LEVEL_RELIABILITY` record:
+  confidence and ESS from the sample count, `class_margin` = conservative
+  lower bound on `ln(P_best / P_second)` when the intervals separate a best
+  class, `BOUNDED` if that class was chosen, `AMBIGUOUS` otherwise.
+* **Level 4 (`fault.rs`)** — a 32-byte `FaultEvent` record with explicit
+  little-endian layout, fault class, detection and impact enums;
+  `fault_events_from_record_sweep` maps the 48-byte record bit-flip sweep to
+  events (detected -> no impact; silent with decision-field change ->
+  logical impact); `FaultSummary` adds counts and Wilson intervals.
+* **Queue (`queue.rs`)** — a deterministic FIFO decode queue with arrival
+  interval, parallel servers and deadline, reporting makespan, backlog and
+  wait/latency percentiles. Service times can be certificate `latency_cycles`.
+
+**Why.** The certificate record only becomes a reliability statement when
+each level has a concrete, tested producer: a bound with a proof (level 1), a
+statistical claim with stated confidence (level 3), and an accounting of the
+decoder's own classical faults (level 4). Keeping level-specific cost units
+and semantics explicit (level 1 = weights, level 2 = negative log class
+probabilities) avoids conflating a weight gap with a likelihood gap.
+
+**Obligations.** Level-1 bounds must remain <= the true minimum (test against
+brute force for every small-code syndrome). Level-3 margins must remain
+conservative (interval lower bound vs true margin test). Fault-event enum or
+layout changes require a size/layout test update. The queue is a model, not
+measured hardware latency.

@@ -12,7 +12,10 @@ fn clean_rounds_do_not_backlog() {
     let report = simulate_queue(&services, QueueConfig::new(10, 1, 20));
     assert_eq!(report.jobs, 20);
     assert!(report.stable);
-    assert_eq!(report.max_backlog, 1, "only the job in service is outstanding");
+    assert_eq!(
+        report.max_backlog, 1,
+        "only the job in service is outstanding"
+    );
     assert_eq!(report.mean_wait, 0.0);
     assert_eq!(report.p99_wait, 0);
     assert_eq!(report.max_wait, 0);
@@ -34,7 +37,10 @@ fn one_escalation_creates_a_long_draining_backlog() {
         report.max_backlog
     );
     assert!(report.missed_deadlines > 20);
-    assert_eq!(report.max_wait, 66, "the extra latency persists until the queue drains");
+    assert_eq!(
+        report.max_wait, 66,
+        "the extra latency persists until the queue drains"
+    );
     assert!(report.p99_latency > 20);
     assert!(report.mean_wait > 20.0);
 
@@ -53,8 +59,15 @@ fn one_escalation_creates_a_long_draining_backlog() {
 fn overload_is_unstable_and_backlog_grows() {
     let services = vec![15u32; 40];
     let report = simulate_queue(&services, QueueConfig::new(10, 1, 10));
-    assert!(!report.stable, "mean service 15 exceeds 10-cycle arrival interval");
-    assert!(report.max_backlog >= 10, "backlog grows without bound: {}", report.max_backlog);
+    assert!(
+        !report.stable,
+        "mean service 15 exceeds 10-cycle arrival interval"
+    );
+    assert!(
+        report.max_backlog >= 10,
+        "backlog grows without bound: {}",
+        report.max_backlog
+    );
     assert_eq!(report.missed_deadlines, 40);
     assert!(report.p99_latency > 100);
 }
@@ -65,7 +78,10 @@ fn two_servers_restore_capacity() {
     let one = simulate_queue(&services, QueueConfig::new(10, 1, 0));
     let two = simulate_queue(&services, QueueConfig::new(10, 2, 0));
     assert!(!one.stable);
-    assert!(two.stable, "two servers give 20 cycles of capacity per 10-cycle arrival");
+    assert!(
+        two.stable,
+        "two servers give 20 cycles of capacity per 10-cycle arrival"
+    );
     assert!(two.max_backlog <= 2);
     assert!(two.mean_wait < one.mean_wait);
     assert!(two.makespan < one.makespan);

@@ -79,7 +79,10 @@ fn p99(values: &[u32]) -> u32 {
 /// Simulate `service_cycles.len()` jobs arriving every `arrival_interval`
 /// cycles on `servers` parallel decoders.
 pub fn simulate_queue(service_cycles: &[u32], cfg: QueueConfig) -> QueueReport {
-    assert!(cfg.arrival_interval > 0, "arrival interval must be positive");
+    assert!(
+        cfg.arrival_interval > 0,
+        "arrival interval must be positive"
+    );
     assert!(cfg.servers > 0, "at least one decoder server is required");
     let n = service_cycles.len();
     if n == 0 {

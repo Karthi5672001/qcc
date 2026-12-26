@@ -13,9 +13,11 @@
 //!   *silent* (the record still validates). Deterministic and seeded.
 
 use crate::certificate::{
-    CERT_SIZE, Certificate, CertificateError, correction_crc, flags, q16_16, syndrome_crc,
+    CERT_SIZE, Certificate, CertificateError, LEVEL_RELIABILITY, STATUS_AMBIGUOUS, STATUS_BOUNDED,
+    STATUS_UNVERIFIED, correction_crc, flags, q0_16, q16_16, syndrome_crc,
 };
-use qcc_qec::PauliString;
+use qcc_decode::syndrome_of;
+use qcc_qec::{PauliString, StabilizerCode};
 
 /// Per-class confidence intervals from a sampled estimate.
 #[derive(Clone, Debug)]
@@ -34,6 +36,41 @@ impl IntervalCertificate {
         self.intervals
             .get(class)
             .is_some_and(|(lo, hi)| *lo <= p && p <= *hi)
+    }
+
+    /// Index of the class with the highest lower bound (first on ties).
+    pub fn best_class(&self) -> Option<usize> {
+        let mut best: Option<(usize, f64)> = None;
+        for (class, &(lo, _)) in self.intervals.iter().enumerate() {
+            if best.is_none_or(|(_, b)| lo > b) {
+                best = Some((class, lo));
+            }
+        }
+        best.map(|(class, _)| class)
+    }
+
+    /// Conservative lower bound on `ln(P_best / P_second)` implied by the
+    /// intervals: the best class (highest lower bound) must have its lower
+    /// bound above every other class's upper bound. Returns `None` when the
+    /// intervals do not separate a best class.
+    pub fn margin_lower_bound(&self) -> Option<f64> {
+        let best = self.best_class()?;
+        let (lo_best, _) = *self.intervals.get(best)?;
+        if lo_best <= 0.0 {
+            return None;
+        }
+        let hi_other = self
+            .intervals
+            .iter()
+            .enumerate()
+            .filter(|(class, _)| *class != best)
+            .map(|(_, &(_, hi))| hi)
+            .fold(0.0f64, f64::max);
+        if lo_best > hi_other {
+            Some((lo_best.ln() - hi_other.max(1e-300).ln()).min(1e5))
+        } else {
+            None
+        }
     }
 
     /// Store the intervals in a level-3 certificate record.
@@ -152,7 +189,7 @@ pub fn coverage_experiment(
 
 /// Classification of one mutated record.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum FaultClass {
+pub enum RecordFaultClass {
     /// An invariant or an integrity checksum rejected the record.
     Detected,
     /// The mutated record still validates: the fault is silent.
@@ -163,7 +200,7 @@ pub enum FaultClass {
 #[derive(Clone, Debug)]
 pub struct FaultSweep {
     /// `(byte offset, bit, class)` for every mutation.
-    pub outcomes: Vec<(usize, u8, FaultClass)>,
+    pub outcomes: Vec<(usize, u8, RecordFaultClass)>,
     /// Number of detected mutations.
     pub detected: usize,
     /// Number of silent mutations.
@@ -175,7 +212,7 @@ impl FaultSweep {
     pub fn silent_offsets(&self) -> Vec<usize> {
         self.outcomes
             .iter()
-            .filter(|(_, _, c)| *c == FaultClass::Silent)
+            .filter(|(_, _, c)| *c == RecordFaultClass::Silent)
             .map(|(off, _, _)| *off)
             .collect()
     }
@@ -203,10 +240,10 @@ pub fn record_fault_sweep(
             || mutated.correction_crc != correction_crc(correction)
         {
             detected += 1;
-            FaultClass::Detected
+            RecordFaultClass::Detected
         } else {
             silent += 1;
-            FaultClass::Silent
+            RecordFaultClass::Silent
         };
         outcomes.push((offset, 0, verdict));
     }
@@ -245,6 +282,63 @@ pub fn sample_certificate(
 /// Validate a certificate and return the error, if any.
 pub fn check(cert: &Certificate, deadline: u16) -> Result<(), CertificateError> {
     cert.validate(deadline)
+}
+
+/// Build a validated level-3 (statistical reliability) record from per-class
+/// confidence intervals and a concrete decision.
+///
+/// The record is bound to `syndrome` and `correction` by CRC and residual
+/// check. It stores the interval confidence (Q0.16), the sample count as
+/// `ess`, and — when the intervals separate a best class — a conservative
+/// lower bound on `ln(P_best / P_second)` in `class_margin`. Status is
+/// `BOUNDED` when `chosen_class` is the separated best class, `AMBIGUOUS`
+/// with `CLASS_AMBIGUOUS` when it is another class or the intervals overlap,
+/// and `UNVERIFIED` when the correction does not reproduce the syndrome.
+#[allow(clippy::too_many_arguments)]
+pub fn interval_certificate_record(
+    code: &StabilizerCode,
+    intervals: &IntervalCertificate,
+    chosen_class: usize,
+    syndrome: &[bool],
+    correction: &PauliString,
+    model_id: u32,
+    deadline_cycles: u16,
+) -> Result<Certificate, CertificateError> {
+    let residual_ok = syndrome_of(code, correction) == syndrome;
+    let margin = intervals.margin_lower_bound();
+    let best = intervals.best_class();
+
+    let mut cert = Certificate::new();
+    cert.level = LEVEL_RELIABILITY;
+    cert.confidence = q0_16(intervals.confidence);
+    cert.ess = intervals.ess.min(u32::from(u16::MAX)) as u16;
+    cert.model_id = model_id;
+    cert.primal_cost = 0;
+    cert.dual_bound = 0;
+    if residual_ok {
+        cert.flags |= flags::RESIDUAL_OK;
+    }
+    cert.class_margin = q16_16(margin.unwrap_or(0.0));
+    cert.status = if !residual_ok {
+        STATUS_UNVERIFIED
+    } else {
+        match (margin, best) {
+            (Some(_), Some(b)) if b == chosen_class => STATUS_BOUNDED,
+            (Some(_), Some(_)) => {
+                cert.flags |= flags::CLASS_AMBIGUOUS;
+                STATUS_AMBIGUOUS
+            }
+            _ => {
+                cert.flags |= flags::CLASS_AMBIGUOUS;
+                STATUS_AMBIGUOUS
+            }
+        }
+    };
+    cert.syndrome_crc = syndrome_crc(syndrome);
+    cert.correction_crc = correction_crc(correction);
+    cert.validate(deadline_cycles)?;
+    cert.check_integrity(syndrome, correction)?;
+    Ok(cert)
 }
 
 #[cfg(test)]

@@ -160,8 +160,9 @@ To add a pass: implement `Pass`, use analyses where available, emit a `RewritePl
 - `detection_events`: round-to-round syndrome changes.
 - `LookupDecoder`: exact minimum-weight table for small codes, deterministic tie-breaking, zero syndrome → identity.
 - `DecoderGraph` over one error type (checks + boundary); `GreedyMatchingDecoder` (deterministic Dijkstra nearest-defect matching) whose correction has the requested syndrome by construction; `syndrome_for`.
-- `from_css_weighted`: integer edge costs from a hardware error model.
+- `from_css_weighted`: integer edge costs from a hardware error model; `dual_lower_bound` gives a feasible nearest-defect dual lower bound on correction weight.
 - Hyperedge codes (e.g. Steane) are rejected by the graph decoder with a clear error.
+- `SpacetimeDecoder`: repeated-round detector-graph decoder. Detector slices `0..=rounds` (noisy rounds plus final perfect syndrome); spacelike edges are data errors and timelike edges are measurement errors; exact minimum-weight matching over the defect set (DP up to 16 defects, greedy fallback), optional per-edge costs, returns data correction, measurement flips and weight. Used by `tests/measurement_errors.rs` with ancilla pre-measurement flips, compared against a naive per-round spatial controller.
 
 ---
 
@@ -172,8 +173,12 @@ To add a pass: implement `Pass`, use analyses where available, emit a `RewritePl
 - `validate(deadline)` enforces invariants; `check_integrity` checks CRCs; Q16.16 and Q0.16 helpers.
 - `exact_class_weights` enumerates all \(4^n\) Pauli errors for \(n\le9\) and returns exact class probabilities, best/second class, margin, and total syndrome probability.
 - `CertifiedDecoder` attaches a level-2 exact certificate to any decoder's correction without changing it.
-- Harness: Hoeffding interval certificates, coverage experiment, record fault sweep.
-- Not implemented: level-1 matching/LP dual bounds, level-3 records from real estimates, level-4 fault-event records, production hardware streaming, FPGA, composed budget.
+- `dual::DualCertifiedDecoder`: level-1 record from a feasible matching-relaxation dual. Cost interval is in correction-weight units: `primal_cost` = returned correction weight, `dual_bound` = lower bound on any consistent correction, `gap = primal - dual`; `OPTIMAL` when the gap is zero and residual is valid, otherwise `BOUNDED`.
+- Harness: Hoeffding interval certificates, coverage experiment, record fault sweep, `IntervalCertificate::margin_lower_bound` / `best_class`, and `interval_certificate_record` which builds a validated, CRC-bound level-3 record (confidence, ESS, conservative log-margin lower bound, BOUNDED / AMBIGUOUS).
+- `fault`: level-4 32-byte `FaultEvent` record (event id, round, fault class, location, detection, impact, latency delta, gap before/after, syndrome CRC), little-endian round trip with enum validation, `fault_events_from_record_sweep` (maps record bit flips to detected/silent and logical/no-impact events), `FaultSummary`, `wilson_interval`.
+- `queue`: deterministic FIFO decode queue (`simulate_queue`): arrival interval, parallel servers, deadline; reports makespan, max backlog, mean/max/p99 wait and latency, deadline misses, stability.
+- `manifest`: parser for the `qcc compile --certify` sidecar.
+- Not implemented: level-3 per-class interval side tables, level-3 records from decoder-estimated weights (only sampled class intervals), measurement-error-aware class certificates, production hardware streaming, FPGA, composed budget, multi-parameter reliability intervals.
 - The certificate never changes the correction; version bumps on schema change; seeded determinism.
 
 ### Certificate-aware compilation (`decode` nodes)
@@ -204,8 +209,7 @@ logical block:
   manifest; `--decode-deadline`, `--decoder-id`, `--escalate-to`, `--model-id`,
   `--gap-threshold`, `--decode-duration` configure the policy. QASM 2 output
   refuses decode nodes; use JSON or binary.
-- `qcc_certificate/tests/controller.rs` is a host-loop controller experiment:
-  segmented encode/readout, `CertifiedDecoder`, commit/escalate/abort policies.
+- Controller tests: `tests/controller.rs` (host loop, segmented encode/readout, commit/escalate/abort), `tests/program_controller.rs` (single-shot `decode`-node handler), `tests/repeated_round.rs` (per-round decode points, latency feedback, timeout/escalation), `tests/measurement_errors.rs` (measurement errors, spacetime detection-event decoding vs naive spatial), plus `dual_bound.rs`, `statistical_record.rs`, `fault_events.rs` and `queue_backlog.rs`.
 
 ---
 
