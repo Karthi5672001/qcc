@@ -19,9 +19,11 @@
 
 pub mod graph;
 pub mod lookup;
+pub mod spacetime;
 
 pub use graph::{DecoderGraph, ErrorType, GreedyMatchingDecoder, syndrome_for};
 pub use lookup::LookupDecoder;
+pub use spacetime::{SpacetimeCorrection, SpacetimeDecoder};
 
 use qcc_qec::{PauliString, StabilizerCode};
 
