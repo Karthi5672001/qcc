@@ -421,7 +421,7 @@ Selected release-build measurements (Apple Silicon): parsing 10M gates takes 3.3
 
 ---
 
-## Limitations, honestly
+## Limitations
 
 - **Research prototype (0.1.0).** APIs will change. Do not build a product on it without expecting churn.
 - **QASM 2 output is limited.** Guarded regions that QASM 2 cannot express produce an error, by design. Use JSON or binary.
