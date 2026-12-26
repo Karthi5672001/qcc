@@ -47,7 +47,7 @@ pub fn write_json<W: Write>(circuit: &Circuit, w: &mut W, pretty: bool) -> Resul
             }
             first = false;
             write_all(w, b"    ")?;
-            write_all(w, node_json(&node)?.as_bytes())?;
+            write_all(w, node_json(circuit, &node)?.as_bytes())?;
         }
         write_all(w, b"\n  ]\n}\n")?;
         Ok(())
@@ -65,7 +65,7 @@ pub fn write_json<W: Write>(circuit: &Circuit, w: &mut W, pretty: bool) -> Resul
                 write_all(w, b",")?;
             }
             first = false;
-            write_all(w, node_json(&node)?.as_bytes())?;
+            write_all(w, node_json(circuit, &node)?.as_bytes())?;
         }
         write_all(w, b"]}")?;
         Ok(())
@@ -129,7 +129,7 @@ fn write_u32_list(out: &mut String, xs: &[u32]) {
     out.push(']');
 }
 
-fn node_json(node: &qcc_core::NodeRef<'_>) -> Result<String, FormatError> {
+fn node_json(circuit: &Circuit, node: &qcc_core::NodeRef<'_>) -> Result<String, FormatError> {
     let mut out = String::new();
     if let Some(kind) = node.op.as_gate() {
         out.push_str("{\"op\":\"gate\",\"kind\":");
@@ -166,6 +166,25 @@ fn node_json(node: &qcc_core::NodeRef<'_>) -> Result<String, FormatError> {
         ));
     } else if node.is_end_if() {
         out.push_str("{\"op\":\"endif\"}");
+    } else if node.is_decode() {
+        let idx = node.cert_policy.expect("decode node must carry a policy");
+        let p = circuit
+            .cert_policy(idx)
+            .ok_or_else(|| FormatError::Schema("decode node policy out of range".to_string()))?;
+        out.push_str(&format!(
+            "{{\"op\":\"decode\",\"qubits\":{},\"block_id\":{},\"decoder_id\":{},\"escalate_to\":{},\"model_id\":{},\"deadline_cycles\":{},\"gap_threshold_q16\":{}}}",
+            {
+                let mut s = String::new();
+                write_u32_list(&mut s, node.qubits);
+                s
+            },
+            p.block_id,
+            p.decoder_id,
+            p.escalate_to,
+            p.model_id,
+            p.deadline_cycles,
+            p.gap_threshold_q16,
+        ));
     } else {
         return Err(FormatError::Schema(format!(
             "unknown node opcode at node {}",
@@ -508,6 +527,15 @@ fn as_u64(value: &Value, what: &str) -> Result<u64, FormatError> {
         .map_err(|_| FormatError::Schema(format!("{what} must be an unsigned 64-bit integer")))
 }
 
+fn as_i32(value: &Value, what: &str) -> Result<i32, FormatError> {
+    let raw = match value {
+        Value::Number(raw) => raw,
+        _ => return Err(FormatError::Schema(format!("{what} must be an integer"))),
+    };
+    raw.parse::<i32>()
+        .map_err(|_| FormatError::Schema(format!("{what} must be a signed 32-bit integer")))
+}
+
 fn as_f64(value: &Value, what: &str) -> Result<f64, FormatError> {
     let raw = match value {
         Value::Number(raw) => raw,
@@ -600,6 +628,39 @@ pub fn from_json(input: &str) -> Result<Circuit, FormatError> {
             }
             "endif" => {
                 circuit.try_add_end_if()?;
+            }
+            "decode" => {
+                let qubits = as_u32_vec(field(node, "qubits", &what)?, &format!("{what}.qubits"))?;
+                let policy = qcc_core::CertPolicy {
+                    block_id: as_u32(field(node, "block_id", &what)?, &format!("{what}.block_id"))?,
+                    decoder_id: as_u32(
+                        field(node, "decoder_id", &what)?,
+                        &format!("{what}.decoder_id"),
+                    )?
+                    .try_into()
+                    .map_err(|_| FormatError::Schema(format!("{what}.decoder_id must fit u8")))?,
+                    escalate_to: as_u32(
+                        field(node, "escalate_to", &what)?,
+                        &format!("{what}.escalate_to"),
+                    )?
+                    .try_into()
+                    .map_err(|_| FormatError::Schema(format!("{what}.escalate_to must fit u8")))?,
+                    model_id: as_u32(field(node, "model_id", &what)?, &format!("{what}.model_id"))?,
+                    deadline_cycles: as_u32(
+                        field(node, "deadline_cycles", &what)?,
+                        &format!("{what}.deadline_cycles"),
+                    )?
+                    .try_into()
+                    .map_err(|_| {
+                        FormatError::Schema(format!("{what}.deadline_cycles must fit u16"))
+                    })?,
+                    gap_threshold_q16: as_i32(
+                        field(node, "gap_threshold_q16", &what)?,
+                        &format!("{what}.gap_threshold_q16"),
+                    )?,
+                };
+                let idx = circuit.add_cert_policy(policy);
+                circuit.try_add_decode(idx, &qubits)?;
             }
             other => {
                 return Err(FormatError::Schema(format!(
@@ -1093,6 +1154,12 @@ fn stream_node(s: &mut JsonStream<impl Read>, circuit: &mut Circuit) -> Result<(
     let mut offset: Option<u32> = None;
     let mut width: Option<u32> = None;
     let mut value: Option<u64> = None;
+    let mut block_id: Option<u32> = None;
+    let mut decoder_id: Option<u32> = None;
+    let mut escalate_to: Option<u32> = None;
+    let mut model_id: Option<u32> = None;
+    let mut deadline_cycles: Option<u32> = None;
+    let mut gap_threshold_q16: Option<i32> = None;
     loop {
         let key = s.parse_string()?;
         s.skip_ws()?;
@@ -1107,6 +1174,17 @@ fn stream_node(s: &mut JsonStream<impl Read>, circuit: &mut Circuit) -> Result<(
             "offset" => offset = Some(s.parse_u32()?),
             "width" => width = Some(s.parse_u32()?),
             "value" => value = Some(s.parse_u64()?),
+            "block_id" => block_id = Some(s.parse_u32()?),
+            "decoder_id" => decoder_id = Some(s.parse_u32()?),
+            "escalate_to" => escalate_to = Some(s.parse_u32()?),
+            "model_id" => model_id = Some(s.parse_u32()?),
+            "deadline_cycles" => deadline_cycles = Some(s.parse_u32()?),
+            "gap_threshold_q16" => {
+                let raw = s.parse_number_raw()?;
+                gap_threshold_q16 = Some(raw.parse::<i32>().map_err(|_| {
+                    FormatError::Schema("gap_threshold_q16 must be i32".to_string())
+                })?);
+            }
             _ => s.skip_value(0)?,
         }
         s.skip_ws()?;
@@ -1176,6 +1254,30 @@ fn stream_node(s: &mut JsonStream<impl Read>, circuit: &mut Circuit) -> Result<(
         }
         "endif" => {
             circuit.try_add_end_if()?;
+        }
+        "decode" => {
+            let missing =
+                |name: &str| FormatError::Schema(format!("decode node is missing field `{name}`"));
+            let qubits = qubits.ok_or_else(|| missing("qubits"))?;
+            let policy = qcc_core::CertPolicy {
+                block_id: block_id.ok_or_else(|| missing("block_id"))?,
+                decoder_id: decoder_id
+                    .ok_or_else(|| missing("decoder_id"))?
+                    .try_into()
+                    .map_err(|_| FormatError::Schema("decoder_id must fit u8".to_string()))?,
+                escalate_to: escalate_to
+                    .ok_or_else(|| missing("escalate_to"))?
+                    .try_into()
+                    .map_err(|_| FormatError::Schema("escalate_to must fit u8".to_string()))?,
+                model_id: model_id.ok_or_else(|| missing("model_id"))?,
+                deadline_cycles: deadline_cycles
+                    .ok_or_else(|| missing("deadline_cycles"))?
+                    .try_into()
+                    .map_err(|_| FormatError::Schema("deadline_cycles must fit u16".to_string()))?,
+                gap_threshold_q16: gap_threshold_q16.ok_or_else(|| missing("gap_threshold_q16"))?,
+            };
+            let idx = circuit.add_cert_policy(policy);
+            circuit.try_add_decode(idx, qubits.as_slice())?;
         }
         other => {
             return Err(FormatError::Schema(format!(

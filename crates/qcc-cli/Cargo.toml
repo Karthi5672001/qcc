@@ -15,6 +15,7 @@ qcc-core = { path = "../qcc-core" }
 qcc-format = { path = "../qcc-format" }
 qcc-opt = { path = "../qcc-opt" }
 qcc-parse = { path = "../qcc-parse" }
+qcc-pass = { path = "../qcc-pass" }
 qcc-sched = { path = "../qcc-sched" }
 qcc-synth = { path = "../qcc-synth" }
 qcc-target = { path = "../qcc-target" }

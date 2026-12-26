@@ -399,15 +399,52 @@ pub fn run_stabilizer(
     rng: &mut impl Rng,
 ) -> Result<StabilizerSimulation, SimError> {
     let mut state = StabilizerState::new(circuit.num_qubits());
-    let mut outcomes = Vec::new();
     let mut clbits = vec![false; circuit.num_clbits() as usize];
+    let outcomes = run_stabilizer_segment(&mut state, &mut clbits, circuit, rng)?;
+    Ok(StabilizerSimulation { state, outcomes })
+}
+
+/// Run one fragment of a circuit on an existing stabilizer state.
+///
+/// `state` must have the same width as `circuit`, and `clbits` must cover
+/// every classical bit the fragment reads or writes. Fragments must not split
+/// an `if ... endif` region: guard tracking is local to the call.
+pub fn run_stabilizer_segment(
+    state: &mut StabilizerState,
+    clbits: &mut [bool],
+    circuit: &Circuit,
+    rng: &mut impl Rng,
+) -> Result<Vec<MeasurementOutcome>, SimError> {
+    run_stabilizer_segment_with(state, clbits, circuit, rng, None)
+}
+
+/// Like [`run_stabilizer_segment`], but invokes `handler` at every `decode`
+/// node and applies the correction gates it returns.
+pub fn run_stabilizer_segment_with(
+    state: &mut StabilizerState,
+    clbits: &mut [bool],
+    circuit: &Circuit,
+    rng: &mut impl Rng,
+    mut handler: Option<&mut dyn crate::DecodeHandler>,
+) -> Result<Vec<MeasurementOutcome>, SimError> {
+    assert_eq!(
+        state.num_qubits(),
+        circuit.num_qubits(),
+        "segment state width must match the fragment"
+    );
+    assert!(
+        clbits.len() >= circuit.num_clbits() as usize,
+        "clbit record must cover the fragment"
+    );
+    let mut outcomes = Vec::new();
+    let mut since_decode: Vec<MeasurementOutcome> = Vec::new();
     let mut skip_depth: usize = 0;
     for node in circuit.iter() {
         if node.op.is_if() {
             if skip_depth > 0 {
                 skip_depth += 1;
             } else if let Some(cond) = node.condition {
-                if !crate::condition_holds(&cond, &clbits) {
+                if !crate::condition_holds(&cond, clbits) {
                     skip_depth = 1;
                 }
             }
@@ -427,18 +464,35 @@ pub fn run_stabilizer(
             let outcome = state.measure(q, rng);
             let c = node.clbits[0];
             clbits[c as usize] = outcome;
-            outcomes.push(MeasurementOutcome {
+            let record = MeasurementOutcome {
                 qubit: q,
                 clbit: c,
                 outcome,
-            });
+            };
+            outcomes.push(record);
+            since_decode.push(record);
         } else if node.op.is_reset() {
             state.reset(node.qubits[0], rng);
         } else if node.op.is_barrier() {
             // Compiler fence only; no effect on the simulated state.
+        } else if node.is_decode() {
+            if let Some(h) = handler.as_deref_mut() {
+                let event = crate::DecodeEvent {
+                    node: node.id,
+                    policy: node.cert_policy,
+                    qubits: node.qubits.to_vec(),
+                    outcomes: std::mem::take(&mut since_decode),
+                    clbits: clbits.to_vec(),
+                };
+                for (kind, qubits, params) in h.on_decode(&event)? {
+                    state.apply_gate(kind, &qubits, &params)?;
+                }
+            } else {
+                since_decode.clear();
+            }
         } else {
             return Err(SimError::UnsupportedOp(node.op));
         }
     }
-    Ok(StabilizerSimulation { state, outcomes })
+    Ok(outcomes)
 }

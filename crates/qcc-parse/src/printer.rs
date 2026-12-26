@@ -44,6 +44,11 @@ pub fn write_qasm<W: Write>(circuit: &Circuit, w: &mut W) -> io::Result<()> {
     let mut i = 0usize;
     while i < n {
         let node = circuit.get(NodeId(i as u32));
+        if node.is_decode() {
+            return Err(invalid(
+                "cannot print a `decode` node in QASM 2; use JSON or binary output",
+            ));
+        }
         if node.is_if() {
             let Some(cond) = node.condition else {
                 return Err(invalid("`if` node has no condition"));

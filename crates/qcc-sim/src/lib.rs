@@ -13,11 +13,40 @@
 pub mod stabilizer;
 pub mod statevector;
 
-use qcc_core::{Condition, GateKind, OpCode};
+use qcc_core::{Condition, GateKind, NodeId, OpCode};
 use std::fmt;
 
-pub use stabilizer::{StabilizerSimulation, StabilizerState, run_stabilizer};
-pub use statevector::{MeasurementOutcome, Simulation, StateVector, run_statevector};
+pub use stabilizer::{
+    StabilizerSimulation, StabilizerState, run_stabilizer, run_stabilizer_segment,
+    run_stabilizer_segment_with,
+};
+pub use statevector::{
+    MeasurementOutcome, Simulation, StateVector, run_statevector, run_statevector_segment,
+    run_statevector_segment_with,
+};
+
+/// Everything a decode handler needs at a `decode` node: which node fired,
+/// its policy index and covered qubits, the measurement outcomes since the
+/// previous decode point, and a snapshot of the classical-bit record.
+#[derive(Clone, Debug)]
+pub struct DecodeEvent {
+    pub node: NodeId,
+    pub policy: Option<usize>,
+    pub qubits: Vec<u32>,
+    pub outcomes: Vec<MeasurementOutcome>,
+    pub clbits: Vec<bool>,
+}
+
+/// A correction gate returned by a [`DecodeHandler`]: kind, qubits, params.
+pub type CorrectionGate = (GateKind, Vec<u32>, Vec<f64>);
+
+/// Simulated classical controller invoked at `decode` nodes. The handler
+/// inspects the event (typically: build a syndrome, decode, certify, apply a
+/// policy) and returns correction gates to apply immediately, in order.
+/// Returning an empty vector commits nothing (frame-only accounting).
+pub trait DecodeHandler {
+    fn on_decode(&mut self, event: &DecodeEvent) -> Result<Vec<CorrectionGate>, SimError>;
+}
 
 /// Evaluate a classical-register condition against a clbit state.
 ///

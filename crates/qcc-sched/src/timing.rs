@@ -13,6 +13,7 @@ pub struct TimingModel {
     gates: [f64; GateKind::COUNT as usize],
     measure: f64,
     reset: f64,
+    decode: f64,
 }
 
 impl TimingModel {
@@ -31,6 +32,7 @@ impl TimingModel {
             gates,
             measure,
             reset,
+            decode: 0.0,
         }
     }
 
@@ -75,6 +77,19 @@ impl TimingModel {
         self
     }
 
+    /// Duration of a certificate decode point (classical service time).
+    /// Defaults to zero in [`TimingModel::uniform`]; set it explicitly to
+    /// model decoder latency in a schedule.
+    pub fn decode_duration(&self) -> f64 {
+        self.decode
+    }
+
+    /// Override the decode-point duration.
+    pub fn with_decode_duration(mut self, duration: f64) -> Self {
+        self.decode = duration;
+        self
+    }
+
     /// Validate that every duration is finite and non-negative.
     pub fn validate(&self) -> Result<(), ScheduleError> {
         for kind in GateKind::ALL {
@@ -96,6 +111,12 @@ impl TimingModel {
             return Err(ScheduleError::InvalidDuration {
                 op: "reset",
                 value: self.reset,
+            });
+        }
+        if !self.decode.is_finite() || self.decode < 0.0 {
+            return Err(ScheduleError::InvalidDuration {
+                op: "decode",
+                value: self.decode,
             });
         }
         Ok(())

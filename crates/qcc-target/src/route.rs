@@ -33,11 +33,20 @@ struct Router<'a> {
 }
 
 impl<'a> Router<'a> {
-    fn new(coupling: &'a CouplingMap, layout: Layout, num_clbits: u32) -> Self {
+    fn new(
+        coupling: &'a CouplingMap,
+        layout: Layout,
+        num_clbits: u32,
+        policies: &[qcc_core::CertPolicy],
+    ) -> Self {
+        let mut out = Circuit::new(coupling.num_qubits(), num_clbits);
+        for policy in policies {
+            out.add_cert_policy(*policy);
+        }
         Self {
             coupling,
             layout,
-            out: Circuit::new(coupling.num_qubits(), num_clbits),
+            out,
             swaps_inserted: 0,
             guard_logs: Vec::new(),
             path_cache: HashMap::new(),
@@ -152,6 +161,20 @@ impl<'a> Router<'a> {
                     .map(|&q| self.layout.physical_of(q))
                     .collect();
                 self.out.add_barrier(&mapped);
+            } else if node.is_decode() {
+                // A classical fence: covered qubits are remapped to their
+                // current physical locations; the policy table index is
+                // preserved because the table was copied in order.
+                let mapped: Vec<u32> = node
+                    .qubits
+                    .iter()
+                    .map(|&q| self.layout.physical_of(q))
+                    .collect();
+                self.out.add_decode(
+                    node.cert_policy
+                        .expect("decode node carries a policy index"),
+                    &mapped,
+                );
             } else {
                 unreachable!("if/endif handled above; unknown opcode in circuit");
             }
@@ -189,7 +212,12 @@ pub fn route(
         });
     }
     let initial = initial_layout.clone();
-    let mut router = Router::new(coupling, initial.clone(), circuit.num_clbits());
+    let mut router = Router::new(
+        coupling,
+        initial.clone(),
+        circuit.num_clbits(),
+        circuit.cert_policies(),
+    );
     router.route_range(circuit, 0, false)?;
     let final_layout = router.layout;
     debug_assert_eq!(router.out.validate(), Ok(()));

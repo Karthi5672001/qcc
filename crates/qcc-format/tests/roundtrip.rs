@@ -1,4 +1,4 @@
-use qcc_core::{Circuit, Condition, GateKind};
+use qcc_core::{CertPolicy, Circuit, Condition, GateKind};
 use qcc_format::{FormatError, from_binary, from_json, to_binary, to_json, to_json_pretty};
 
 fn sample_circuit() -> Circuit {
@@ -213,4 +213,29 @@ fn streaming_writers_and_readers_match_buffered_apis() {
         from_json_reader(Cursor::new(b"{\"format\":\"qcc.circuit\",\"version\":1,\"num_qubits\":1,\"num_clbits\":0,\"nodes\":[]} x")),
         Err(FormatError::Json(_))
     ));
+}
+
+#[test]
+fn decode_nodes_round_trip_through_json_and_binary() {
+    let mut c = Circuit::new(3, 1);
+    let policy = CertPolicy {
+        block_id: 0,
+        decoder_id: 1,
+        escalate_to: 2,
+        model_id: 777,
+        deadline_cycles: 250,
+        gap_threshold_q16: -65536,
+    };
+    let idx = c.add_cert_policy(policy);
+    c.add_gate(GateKind::H, &[0], &[]);
+    c.add_decode(idx, &[0, 1, 2]);
+
+    assert_eq!(from_json(&to_json(&c).unwrap()).unwrap(), c);
+    assert_eq!(from_json(&to_json_pretty(&c).unwrap()).unwrap(), c);
+    assert_eq!(
+        qcc_format::from_json_reader(std::io::Cursor::new(to_json(&c).unwrap().into_bytes()))
+            .unwrap(),
+        c
+    );
+    assert_eq!(from_binary(&to_binary(&c).unwrap()).unwrap(), c);
 }

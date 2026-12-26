@@ -13,4 +13,5 @@ qcc-qec = { path = "../qcc-qec" }
 rand.workspace = true
 
 [dev-dependencies]
+qcc-sim = { path = "../qcc-sim" }
 rand_chacha.workspace = true

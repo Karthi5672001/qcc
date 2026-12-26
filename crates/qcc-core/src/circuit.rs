@@ -41,6 +41,10 @@ impl OpCode {
     pub const IF: OpCode = OpCode(0x0103);
     /// End of a classically guarded region.
     pub const END_IF: OpCode = OpCode(0x0104);
+    /// Certificate decode point: arguments are `[qubits..., policy_id]`.
+    /// A classical fence: no quantum effect itself, but simulators/runtimes
+    /// invoke the decoder for the covered block at this point.
+    pub const DECODE: OpCode = OpCode(0x0105);
 
     /// Opcode for a unitary gate.
     pub const fn gate(kind: GateKind) -> Self {
@@ -77,6 +81,11 @@ impl OpCode {
         self.0 == Self::END_IF.0
     }
 
+    /// Whether this is a certificate decode point.
+    pub const fn is_decode(self) -> bool {
+        self.0 == Self::DECODE.0
+    }
+
     /// Number of real parameters for this opcode (derived, never stored).
     pub fn num_params(self) -> u8 {
         match self.as_gate() {
@@ -99,6 +108,8 @@ impl OpCode {
             "if"
         } else if self.is_end_if() {
             "endif"
+        } else if self.is_decode() {
+            "decode"
         } else {
             "invalid"
         }
@@ -114,6 +125,21 @@ pub struct Condition {
     pub offset: u32,
     pub width: u32,
     pub value: u64,
+}
+
+/// Policy attached to a `decode` node: which block is being decoded, by
+/// which decoder/model, under what deadline, and how the runtime should
+/// react to the certificate gap. Stored in a side table like [`Condition`]
+/// so nodes stay 12 bytes. `gap_threshold_q16` is a signed Q16.16 value;
+/// `escalate_to` is a decoder id, or 0 for "no escalation".
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CertPolicy {
+    pub block_id: u32,
+    pub decoder_id: u8,
+    pub escalate_to: u8,
+    pub model_id: u32,
+    pub deadline_cycles: u16,
+    pub gap_threshold_q16: i32,
 }
 
 /// One node of the arena. 12 bytes.
@@ -139,6 +165,9 @@ pub struct NodeRef<'a> {
     pub params: &'a [f64],
     /// Present only on `if` nodes.
     pub condition: Option<Condition>,
+    /// Index into the circuit's certificate-policy table; present only on
+    /// `decode` nodes.
+    pub cert_policy: Option<usize>,
 }
 
 impl NodeRef<'_> {
@@ -170,6 +199,11 @@ impl NodeRef<'_> {
     /// Whether this node ends a classically guarded region.
     pub fn is_end_if(&self) -> bool {
         self.op.is_end_if()
+    }
+
+    /// Whether this node is a certificate decode point.
+    pub fn is_decode(&self) -> bool {
+        self.op.is_decode()
     }
 }
 
@@ -210,6 +244,9 @@ pub enum CircuitError {
     UnbalancedConditional {
         node: usize,
     },
+    InvalidCertPolicy {
+        policy: u32,
+    },
     TooLarge,
 }
 
@@ -245,6 +282,12 @@ impl fmt::Display for CircuitError {
             CircuitError::UnbalancedConditional { node } => {
                 write!(f, "unbalanced if/endif at node {node}")
             }
+            CircuitError::InvalidCertPolicy { policy } => {
+                write!(
+                    f,
+                    "decode node references undefined certificate policy {policy}"
+                )
+            }
             CircuitError::TooLarge => write!(f, "circuit exceeds u32 arena limits"),
         }
     }
@@ -265,6 +308,7 @@ pub struct Circuit {
     args: Vec<u32>,
     params: Vec<f64>,
     conditions: Vec<Condition>,
+    cert_policies: Vec<CertPolicy>,
 }
 
 impl Circuit {
@@ -277,6 +321,7 @@ impl Circuit {
             args: Vec::new(),
             params: Vec::new(),
             conditions: Vec::new(),
+            cert_policies: Vec::new(),
         }
     }
 
@@ -306,6 +351,7 @@ impl Circuit {
             + self.args.len() * std::mem::size_of::<u32>()
             + self.params.len() * std::mem::size_of::<f64>()
             + self.conditions.len() * std::mem::size_of::<Condition>()
+            + self.cert_policies.len() * std::mem::size_of::<CertPolicy>()
     }
 
     /// Append a unitary gate.
@@ -496,6 +542,61 @@ impl Circuit {
             .unwrap_or_else(|e| panic!("invalid endif: {e}"))
     }
 
+    /// Register a certificate policy and return its side-table index.
+    pub fn add_cert_policy(&mut self, policy: CertPolicy) -> usize {
+        let idx = self.cert_policies.len();
+        self.cert_policies.push(policy);
+        idx
+    }
+
+    /// The circuit's certificate-policy table.
+    pub fn cert_policies(&self) -> &[CertPolicy] {
+        &self.cert_policies
+    }
+
+    /// Look up a certificate policy by side-table index.
+    pub fn cert_policy(&self, idx: usize) -> Option<&CertPolicy> {
+        self.cert_policies.get(idx)
+    }
+
+    /// Append a certificate decode point over `qubits` under policy
+    /// `policy_idx` (see [`Circuit::add_cert_policy`]).
+    pub fn try_add_decode(
+        &mut self,
+        policy_idx: usize,
+        qubits: &[u32],
+    ) -> Result<NodeId, CircuitError> {
+        if policy_idx >= self.cert_policies.len() {
+            return Err(CircuitError::InvalidCertPolicy {
+                policy: policy_idx as u32,
+            });
+        }
+        if qubits.len() > MAX_BARRIER_QUBITS {
+            return Err(CircuitError::TooLarge);
+        }
+        for &q in qubits {
+            if q >= self.num_qubits {
+                return Err(CircuitError::QubitOutOfRange {
+                    qubit: q,
+                    num_qubits: self.num_qubits,
+                });
+            }
+        }
+        self.push_node(
+            OpCode::DECODE,
+            qubits.len() as u16,
+            qubits,
+            &[policy_idx as u32],
+            &[],
+        )
+    }
+
+    /// Append a certificate decode point. See [`Circuit::try_add_decode`].
+    pub fn add_decode(&mut self, policy_idx: usize, qubits: &[u32]) -> NodeId {
+        self.try_add_decode(policy_idx, qubits)
+            .unwrap_or_else(|e| panic!("invalid decode: {e}"))
+    }
+
     fn push_node(
         &mut self,
         op: OpCode,
@@ -543,6 +644,11 @@ impl Circuit {
         } else {
             None
         };
+        let cert_policy = if op.is_decode() {
+            Some(self.args[off + nq] as usize)
+        } else {
+            None
+        };
         NodeRef {
             id,
             op,
@@ -550,6 +656,7 @@ impl Circuit {
             clbits: &self.args[off + nq..off + nq + nc],
             params: &self.params[poff..poff + np],
             condition,
+            cert_policy,
         }
     }
 
@@ -576,6 +683,7 @@ impl Circuit {
                     || n.op.is_barrier()
                     || n.op.is_if()
                     || n.op.is_end_if()
+                    || n.op.is_decode()
             }
         })
     }
@@ -598,6 +706,8 @@ impl Circuit {
                 (Some(0), 0, 1)
             } else if op.is_end_if() {
                 (Some(0), 0, 0)
+            } else if op.is_decode() {
+                (None, 0, 1)
             } else {
                 return Err(CircuitError::InvalidOpcode(n.op));
             };
@@ -655,6 +765,11 @@ impl Circuit {
                     return Err(CircuitError::UnbalancedConditional { node: idx });
                 }
                 if_depth -= 1;
+            } else if op.is_decode() {
+                let policy_idx = self.args[off + nq] as usize;
+                if policy_idx >= self.cert_policies.len() {
+                    return Err(CircuitError::CorruptNode { node: idx });
+                }
             }
         }
         if if_depth != 0 {
@@ -706,6 +821,34 @@ mod tests {
         assert!(c.get(r).is_reset());
         assert!(!c.is_unitary());
         assert!(c.is_clifford());
+    }
+
+    #[test]
+    fn decode_node_validates_and_resolves_policy() {
+        let mut c = Circuit::new(3, 1);
+        let policy = CertPolicy {
+            block_id: 0,
+            decoder_id: 1,
+            escalate_to: 2,
+            model_id: 42,
+            deadline_cycles: 250,
+            gap_threshold_q16: 32768,
+        };
+        let idx = c.add_cert_policy(policy);
+        assert_eq!(idx, 0);
+        let d = c.add_decode(idx, &[0, 1, 2]);
+        c.validate().unwrap();
+        let n = c.get(d);
+        assert!(n.is_decode());
+        assert_eq!(n.qubits, &[0, 1, 2]);
+        assert_eq!(n.cert_policy, Some(0));
+        assert_eq!(c.cert_policy(0), Some(&policy));
+        assert!(c.is_clifford());
+        assert!(!c.is_unitary());
+        assert_eq!(
+            c.try_add_decode(9, &[0]),
+            Err(CircuitError::InvalidCertPolicy { policy: 9 })
+        );
     }
 
     #[test]

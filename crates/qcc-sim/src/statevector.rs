@@ -215,15 +215,54 @@ impl StateVector {
 /// Nodes inside a skipped region are not executed and consume no randomness.
 pub fn run_statevector(circuit: &Circuit, rng: &mut impl Rng) -> Result<Simulation, SimError> {
     let mut state = StateVector::zero_state(circuit.num_qubits());
-    let mut outcomes = Vec::new();
     let mut clbits = vec![false; circuit.num_clbits() as usize];
+    let outcomes = run_statevector_segment(&mut state, &mut clbits, circuit, rng)?;
+    Ok(Simulation { state, outcomes })
+}
+
+/// Run one fragment of a circuit on an existing statevector.
+///
+/// `state` must have the same width as `circuit`, and `clbits` must cover
+/// every classical bit the fragment reads or writes. Fragments must not split
+/// an `if ... endif` region: guard tracking is local to the call. This is the
+/// segment primitive a simulated controller uses to intervene between rounds.
+pub fn run_statevector_segment(
+    state: &mut StateVector,
+    clbits: &mut [bool],
+    circuit: &Circuit,
+    rng: &mut impl Rng,
+) -> Result<Vec<MeasurementOutcome>, SimError> {
+    run_statevector_segment_with(state, clbits, circuit, rng, None)
+}
+
+/// Like [`run_statevector_segment`], but invokes `handler` at every `decode`
+/// node (outside skipped guarded regions) and applies the correction gates
+/// it returns before continuing.
+pub fn run_statevector_segment_with(
+    state: &mut StateVector,
+    clbits: &mut [bool],
+    circuit: &Circuit,
+    rng: &mut impl Rng,
+    mut handler: Option<&mut dyn crate::DecodeHandler>,
+) -> Result<Vec<MeasurementOutcome>, SimError> {
+    assert_eq!(
+        state.num_qubits(),
+        circuit.num_qubits(),
+        "segment state width must match the fragment"
+    );
+    assert!(
+        clbits.len() >= circuit.num_clbits() as usize,
+        "clbit record must cover the fragment"
+    );
+    let mut outcomes = Vec::new();
+    let mut since_decode: Vec<MeasurementOutcome> = Vec::new();
     let mut skip_depth: usize = 0;
     for node in circuit.iter() {
         if node.op.is_if() {
             if skip_depth > 0 {
                 skip_depth += 1;
             } else if let Some(cond) = node.condition {
-                if !crate::condition_holds(&cond, &clbits) {
+                if !crate::condition_holds(&cond, clbits) {
                     skip_depth = 1;
                 }
             }
@@ -243,18 +282,35 @@ pub fn run_statevector(circuit: &Circuit, rng: &mut impl Rng) -> Result<Simulati
             let outcome = state.measure(q, rng);
             let c = node.clbits[0];
             clbits[c as usize] = outcome;
-            outcomes.push(MeasurementOutcome {
+            let record = MeasurementOutcome {
                 qubit: q,
                 clbit: c,
                 outcome,
-            });
+            };
+            outcomes.push(record);
+            since_decode.push(record);
         } else if node.op.is_reset() {
             state.reset(node.qubits[0], rng);
         } else if node.op.is_barrier() {
             // Compiler fence only; no effect on the simulated state.
+        } else if node.is_decode() {
+            if let Some(h) = handler.as_deref_mut() {
+                let event = crate::DecodeEvent {
+                    node: node.id,
+                    policy: node.cert_policy,
+                    qubits: node.qubits.to_vec(),
+                    outcomes: std::mem::take(&mut since_decode),
+                    clbits: clbits.to_vec(),
+                };
+                for (kind, qubits, params) in h.on_decode(&event)? {
+                    state.apply_gate(kind, &qubits, &params)?;
+                }
+            } else {
+                since_decode.clear();
+            }
         } else {
             return Err(SimError::UnsupportedOp(node.op));
         }
     }
-    Ok(Simulation { state, outcomes })
+    Ok(outcomes)
 }

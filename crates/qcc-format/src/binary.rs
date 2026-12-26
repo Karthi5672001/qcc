@@ -12,6 +12,12 @@
 //!   0x04 barrier: arity u32, qubits [u32; arity]
 //!   0x05 if:      offset u32, width u32, value u64
 //!   0x06 endif:   (no payload)
+//!   0x07 decode:  policy u32, arity u32, qubits [u32; arity]   (version 2 only)
+//!
+//! Version 2 additionally stores the certificate-policy side table after
+//! the header (count, then per policy: block u32, decoder u8, escalate_to
+//! u8, model u32, deadline u16, gap_threshold_q16 i32). Writers emit
+//! version 1 when the table is empty, so plain circuits stay byte-identical.
 //! ```
 //!
 //! Parameters are stored as raw IEEE-754 bits, so every `f64` bit pattern is
@@ -23,8 +29,10 @@ use std::io::{BufReader, Read, Write};
 
 /// Binary format magic bytes.
 pub const MAGIC: [u8; 4] = *b"QCCB";
-/// Binary format version.
+/// Binary format version (no certificate policies).
 pub const VERSION: u32 = 1;
+/// Binary format version with a certificate-policy side table.
+pub const VERSION2: u32 = 2;
 
 const TAG_GATE: u8 = 0x01;
 const TAG_MEASURE: u8 = 0x02;
@@ -32,6 +40,7 @@ const TAG_RESET: u8 = 0x03;
 const TAG_BARRIER: u8 = 0x04;
 const TAG_IF: u8 = 0x05;
 const TAG_ENDIF: u8 = 0x06;
+const TAG_DECODE: u8 = 0x07;
 
 fn io_error(e: std::io::Error) -> FormatError {
     FormatError::Io(e.to_string())
@@ -46,6 +55,10 @@ fn put_u16<W: Write>(w: &mut W, value: u16) -> Result<(), FormatError> {
 }
 
 fn put_u32<W: Write>(w: &mut W, value: u32) -> Result<(), FormatError> {
+    write_all(w, &value.to_le_bytes())
+}
+
+fn put_i32<W: Write>(w: &mut W, value: i32) -> Result<(), FormatError> {
     write_all(w, &value.to_le_bytes())
 }
 
@@ -68,11 +81,26 @@ pub fn write_binary<W: Write>(circuit: &Circuit, w: &mut W) -> Result<(), Format
             "circuit has too many nodes".to_string(),
         ));
     }
+    let version = if circuit.cert_policies().is_empty() {
+        VERSION
+    } else {
+        VERSION2
+    };
     write_all(w, &MAGIC)?;
-    put_u32(w, VERSION)?;
+    put_u32(w, version)?;
     put_u32(w, circuit.num_qubits())?;
     put_u32(w, circuit.num_clbits())?;
     put_u32(w, len as u32)?;
+    if version == VERSION2 {
+        put_u32(w, circuit.cert_policies().len() as u32)?;
+        for p in circuit.cert_policies() {
+            put_u32(w, p.block_id)?;
+            write_all(w, &[p.decoder_id, p.escalate_to])?;
+            put_u32(w, p.model_id)?;
+            put_u16(w, p.deadline_cycles)?;
+            put_i32(w, p.gap_threshold_q16)?;
+        }
+    }
 
     for node in circuit.iter() {
         if let Some(kind) = node.op.as_gate() {
@@ -107,6 +135,18 @@ pub fn write_binary<W: Write>(circuit: &Circuit, w: &mut W) -> Result<(), Format
             put_u64(w, cond.value)?;
         } else if node.is_end_if() {
             write_all(w, &[TAG_ENDIF])?;
+        } else if node.is_decode() {
+            let policy = node
+                .cert_policy
+                .ok_or_else(|| FormatError::Schema("decode node lacks a policy".to_string()))?;
+            let arity = u32::try_from(node.qubits.len())
+                .map_err(|_| FormatError::Schema("decode node has too many qubits".to_string()))?;
+            write_all(w, &[TAG_DECODE])?;
+            put_u32(w, policy as u32)?;
+            put_u32(w, arity)?;
+            for &q in node.qubits {
+                put_u32(w, q)?;
+            }
         } else {
             return Err(FormatError::Schema(format!(
                 "unknown opcode at node {}",
@@ -163,6 +203,12 @@ impl<R: Read> Cursor<R> {
         Ok(u32::from_le_bytes(b))
     }
 
+    fn read_i32(&mut self) -> Result<i32, FormatError> {
+        let mut b = [0u8; 4];
+        self.read_exact(&mut b)?;
+        Ok(i32::from_le_bytes(b))
+    }
+
     fn read_u64(&mut self) -> Result<u64, FormatError> {
         let mut b = [0u8; 8];
         self.read_exact(&mut b)?;
@@ -195,13 +241,37 @@ pub fn from_binary_reader<R: Read>(reader: R) -> Result<Circuit, FormatError> {
         return Err(FormatError::InvalidMagic);
     }
     let version = cur.read_u32()?;
-    if version != VERSION {
+    if version != VERSION && version != VERSION2 {
         return Err(FormatError::UnsupportedVersion(version));
     }
     let num_qubits = cur.read_u32()?;
     let num_clbits = cur.read_u32()?;
     let num_nodes = cur.read_u32()?;
     let mut circuit = Circuit::new(num_qubits, num_clbits);
+    if version == VERSION2 {
+        let num_policies = cur.read_u32()?;
+        if num_policies > 1_000_000 {
+            return Err(FormatError::Schema(
+                "certificate policy table is implausibly large".to_string(),
+            ));
+        }
+        for _ in 0..num_policies {
+            let block_id = cur.read_u32()?;
+            let decoder_id = cur.read_u8()?;
+            let escalate_to = cur.read_u8()?;
+            let model_id = cur.read_u32()?;
+            let deadline_cycles = cur.read_u16()?;
+            let gap_threshold_q16 = cur.read_i32()?;
+            circuit.add_cert_policy(qcc_core::CertPolicy {
+                block_id,
+                decoder_id,
+                escalate_to,
+                model_id,
+                deadline_cycles,
+                gap_threshold_q16,
+            });
+        }
+    }
     for _ in 0..num_nodes {
         let tag = cur.read_u8()?;
         match tag {
@@ -258,6 +328,21 @@ pub fn from_binary_reader<R: Read>(reader: R) -> Result<Circuit, FormatError> {
             TAG_ENDIF => {
                 circuit.try_add_end_if()?;
             }
+            TAG_DECODE => {
+                if version != VERSION2 {
+                    return Err(FormatError::UnknownNodeTag(TAG_DECODE));
+                }
+                let policy = cur.read_u32()? as usize;
+                let arity = cur.read_u32()?;
+                if arity as usize > qcc_core::MAX_BARRIER_QUBITS {
+                    return Err(FormatError::Circuit(qcc_core::CircuitError::TooLarge));
+                }
+                let mut qubits = Vec::with_capacity(arity as usize);
+                for _ in 0..arity {
+                    qubits.push(cur.read_u32()?);
+                }
+                circuit.try_add_decode(policy, &qubits)?;
+            }
             other => {
                 return Err(FormatError::UnknownNodeTag(other));
             }
@@ -280,13 +365,37 @@ mod tests {
     use super::*;
 
     #[test]
+    fn decode_policy_round_trips_in_v2() {
+        let mut c = Circuit::new(3, 1);
+        let policy = qcc_core::CertPolicy {
+            block_id: 2,
+            decoder_id: 1,
+            escalate_to: 2,
+            model_id: 424242,
+            deadline_cycles: 250,
+            gap_threshold_q16: 32768,
+        };
+        let idx = c.add_cert_policy(policy);
+        c.add_gate(qcc_core::GateKind::H, &[0], &[]);
+        c.add_decode(idx, &[0, 1, 2]);
+        let bytes = to_binary(&c).unwrap();
+        assert_eq!(
+            u32::from_le_bytes(bytes[4..8].try_into().unwrap()),
+            VERSION2
+        );
+        let back = from_binary(&bytes).unwrap();
+        assert_eq!(back, c);
+        assert_eq!(back.cert_policies(), &[policy]);
+    }
+
+    #[test]
     fn rejects_truncated_and_bad_magic() {
         assert_eq!(from_binary(b""), Err(FormatError::Truncated));
         assert_eq!(from_binary(b"QC"), Err(FormatError::Truncated));
         assert_eq!(from_binary(b"XXXX"), Err(FormatError::InvalidMagic));
         assert_eq!(
-            from_binary(b"QCCB\x02\x00\x00\x00"),
-            Err(FormatError::UnsupportedVersion(2))
+            from_binary(b"QCCB\x63\x00\x00\x00"),
+            Err(FormatError::UnsupportedVersion(99))
         );
     }
 }

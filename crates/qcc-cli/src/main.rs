@@ -58,6 +58,18 @@ Input / output:
   --reset <FLOAT>               Reset duration for --schedule (default 1.0)
   -v, --verbose                 Print pipeline statistics on stderr
 
+Certificate decode points (inserted after transpilation, before scheduling):
+  --certify                     Insert a certificate decode point after every barrier
+                                and at the end of the circuit
+  --manifest <PATH>             Write the certificate manifest JSON here (default:
+                                <output>.cert.json when -o names a file)
+  --decode-deadline <N>         Decode deadline in cycles (default 250)
+  --decoder-id <N>              Fast decoder id stored in decode policies (default 1)
+  --escalate-to <N>             Escalation decoder id, 0 = none (default 2)
+  --model-id <N>                Noise-model id stored in decode policies (default 0)
+  --gap-threshold <FLOAT>       Escalation gap threshold in nats (default 0.0)
+  --decode-duration <FLOAT>     Decode service time for --schedule (default 0.0)
+
 Target transpilation (omit --target or use --target none to skip):
   --target <NAME>               none | line | ring | grid | star | complete | custom
   --qubits <N>                  Physical qubit count for line/ring/star/complete/custom
@@ -111,6 +123,14 @@ struct CompileArgs {
     layout: String,
     initial_layout: Option<String>,
     keep_final_layout: bool,
+    certify: bool,
+    manifest: Option<String>,
+    decode_deadline: u16,
+    decoder_id: u8,
+    escalate_to: u8,
+    model_id: u32,
+    gap_threshold: f64,
+    decode_duration: f64,
 }
 
 impl Default for CompileArgs {
@@ -136,6 +156,14 @@ impl Default for CompileArgs {
             layout: "trivial".to_string(),
             initial_layout: None,
             keep_final_layout: false,
+            certify: false,
+            manifest: None,
+            decode_deadline: 250,
+            decoder_id: 1,
+            escalate_to: 2,
+            model_id: 0,
+            gap_threshold: 0.0,
+            decode_duration: 0.0,
         }
     }
 }
@@ -309,6 +337,47 @@ fn parse_args(args: &[String]) -> Result<CompileArgs, String> {
                     return Err("--keep-final-layout does not take a value".to_string());
                 }
                 out.keep_final_layout = true;
+            }
+            "--certify" => {
+                if inline.is_some() {
+                    return Err("--certify does not take a value".to_string());
+                }
+                out.certify = true;
+            }
+            "--manifest" => {
+                out.manifest = Some(next_value(args, &mut i, inline_ref, &name)?);
+            }
+            "--decode-deadline" => {
+                let raw = next_value(args, &mut i, inline_ref, &name)?;
+                let v = parse_u32_arg(&name, &raw)?;
+                out.decode_deadline = v
+                    .try_into()
+                    .map_err(|_| format!("option `{name}` must fit in 0..={}", u16::MAX))?;
+            }
+            "--decoder-id" => {
+                let raw = next_value(args, &mut i, inline_ref, &name)?;
+                let v = parse_u32_arg(&name, &raw)?;
+                out.decoder_id = v
+                    .try_into()
+                    .map_err(|_| format!("option `{name}` must fit in 0..={}", u8::MAX))?;
+            }
+            "--escalate-to" => {
+                let raw = next_value(args, &mut i, inline_ref, &name)?;
+                let v = parse_u32_arg(&name, &raw)?;
+                out.escalate_to = v
+                    .try_into()
+                    .map_err(|_| format!("option `{name}` must fit in 0..={}", u8::MAX))?;
+            }
+            "--model-id" => {
+                out.model_id = parse_u32_arg(&name, &next_value(args, &mut i, inline_ref, &name)?)?
+            }
+            "--gap-threshold" => {
+                out.gap_threshold =
+                    parse_f64_arg(&name, &next_value(args, &mut i, inline_ref, &name)?)?
+            }
+            "--decode-duration" => {
+                out.decode_duration =
+                    parse_f64_arg(&name, &next_value(args, &mut i, inline_ref, &name)?)?
             }
             other => {
                 return Err(format!(
@@ -600,6 +669,51 @@ fn qasm_preflight(circuit: &Circuit) -> Result<(), String> {
     })
 }
 
+/// Signed Q16.16 encoding used by the certificate policy table.
+fn q16_16(x: f64) -> i32 {
+    if x.is_nan() {
+        return 0;
+    }
+    let scaled = (x * 65536.0).round();
+    if scaled >= i32::MAX as f64 {
+        i32::MAX
+    } else if scaled <= i32::MIN as f64 {
+        i32::MIN
+    } else {
+        scaled as i32
+    }
+}
+
+/// Sidecar manifest describing the certificate decode points in `circuit`.
+fn cert_manifest_json(circuit: &Circuit, points: &[usize]) -> String {
+    let mut out = String::from("{\n  \"cert_schema\": 1,\n  \"decode_points\": [");
+    for (i, &idx) in points.iter().enumerate() {
+        let node = circuit.get(NodeId(idx as u32));
+        let Some(policy) = node.cert_policy.and_then(|pi| circuit.cert_policy(pi)) else {
+            continue;
+        };
+        if i > 0 {
+            out.push(',');
+        }
+        out.push_str(&format!(
+            "\n    {{\"node_index\": {idx}, \"qubits\": {:?}, \"block_id\": {}, \"decoder_id\": {}, \"escalate_to\": {}, \"model_id\": {}, \"deadline_cycles\": {}, \"gap_threshold_q16\": {}}}",
+            node.qubits,
+            policy.block_id,
+            policy.decoder_id,
+            policy.escalate_to,
+            policy.model_id,
+            policy.deadline_cycles,
+            policy.gap_threshold_q16
+        ));
+    }
+    if points.is_empty() {
+        out.push_str("]\n}\n");
+    } else {
+        out.push_str("\n  ]\n}\n");
+    }
+    out
+}
+
 fn write_output(circuit: &Circuit, format: OutputFormat, path: Option<&str>) -> Result<(), String> {
     static NEXT_TEMP: AtomicUsize = AtomicUsize::new(0);
     match path {
@@ -715,8 +829,39 @@ fn compile_command(args: &[String]) -> Result<i32, String> {
         circuit = lowered;
     }
 
+    if parsed.manifest.is_some() && !parsed.certify {
+        return Err("`--manifest` requires `--certify`".to_string());
+    }
+    // Written only after the circuit output succeeds, so a failed compile
+    // (for example QASM backend refusal) leaves no sidecar behind.
+    let mut pending_manifest: Option<(Option<String>, String)> = None;
+    if parsed.certify {
+        let policy = qcc_core::CertPolicy {
+            block_id: 0,
+            decoder_id: parsed.decoder_id,
+            escalate_to: parsed.escalate_to,
+            model_id: parsed.model_id,
+            deadline_cycles: parsed.decode_deadline,
+            gap_threshold_q16: q16_16(parsed.gap_threshold),
+        };
+        let inserted = qcc_pass::insert_decode_points(&mut circuit, policy, true);
+        if parsed.verbose {
+            eprintln!("certify: inserted {} decode point(s)", inserted.len());
+        }
+        let manifest_path = parsed.manifest.clone().or_else(|| {
+            parsed
+                .output
+                .as_deref()
+                .filter(|p| *p != "-")
+                .map(|p| format!("{p}.cert.json"))
+        });
+        let manifest = cert_manifest_json(&circuit, &inserted);
+        pending_manifest = Some((manifest_path, manifest));
+    }
+
     if parsed.schedule || parsed.verbose {
-        let model = TimingModel::uniform(parsed.oneq, parsed.twoq, parsed.measure, parsed.reset);
+        let model = TimingModel::uniform(parsed.oneq, parsed.twoq, parsed.measure, parsed.reset)
+            .with_decode_duration(parsed.decode_duration);
         let s = schedule(&circuit, &model).map_err(|e| format!("schedule error: {e}"))?;
         let critical = circuit
             .iter()
@@ -737,5 +882,12 @@ fn compile_command(args: &[String]) -> Result<i32, String> {
     }
 
     write_output(&circuit, format, parsed.output.as_deref())?;
+    if let Some((path, manifest)) = pending_manifest {
+        match path {
+            Some(path) => fs::write(&path, manifest)
+                .map_err(|e| format!("could not write manifest `{path}`: {e}"))?,
+            None => eprintln!("certificate manifest: {}", manifest.trim_end()),
+        }
+    }
     Ok(0)
 }

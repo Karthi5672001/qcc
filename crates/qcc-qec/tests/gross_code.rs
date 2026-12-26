@@ -55,7 +55,10 @@ fn gross_code() -> StabilizerCode {
 
     // H_Z = [B^T | A^T]
     let mut hz = circulant_block(&transpose_terms(&b), 0);
-    for (row, cols) in hz.iter_mut().zip(circulant_block(&transpose_terms(&a), L * M)) {
+    for (row, cols) in hz
+        .iter_mut()
+        .zip(circulant_block(&transpose_terms(&a), L * M))
+    {
         row.extend(cols);
         row.sort_unstable();
     }
@@ -71,7 +74,8 @@ fn gross_code_constructs_as_144_12_css() {
     assert_eq!(code.n(), 144, "gross code has 144 physical qubits");
     assert_eq!(code.k(), 12, "gross code encodes 12 logical qubits");
     assert!(code.is_css(), "bivariate bicycle codes are CSS");
-    code.validate().expect("stabilizers and logicals must validate");
+    code.validate()
+        .expect("stabilizers and logicals must validate");
 
     // Logicals are representatives of the quotient spaces, so their weights are
     // upper bounds on the true distance, not the distance itself.

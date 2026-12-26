@@ -7,6 +7,8 @@
 //!   useful for fault-count statistics and for decoder experiments.
 //! * [`run_noisy`] runs the circuit on the statevector simulator with faults
 //!   injected in-line (the same seeded noise for analysis).
+//! * [`run_noisy_segment`] runs one fragment on a caller-owned state, which
+//!   is the primitive for simulated decode/correct loops.
 //!
 //! # Noise semantics
 //!
@@ -25,7 +27,7 @@
 //! receive no faults, and `if`/`endif`/`barrier` markers receive none.
 
 use qcc_core::{Circuit, GateKind, NodeId};
-use qcc_sim::{MeasurementOutcome, SimError, StateVector};
+use qcc_sim::{DecodeEvent, DecodeHandler, MeasurementOutcome, SimError, StateVector};
 use rand::Rng;
 use std::fmt;
 
@@ -295,6 +297,17 @@ fn apply_pauli(state: &mut StateVector, qubit: u32, ch: char) {
         .expect("Pauli gates are valid on any statevector");
 }
 
+/// Result of one noisy segment: the outcomes and injected faults from that
+/// fragment only (the quantum/classical state itself is carried by the
+/// caller-owned `state`/`clbits`).
+#[derive(Clone, Debug)]
+pub struct NoisySegment {
+    /// Recorded measurement outcomes (reported, after measurement flips).
+    pub outcomes: Vec<MeasurementOutcome>,
+    /// Every fault injected while running this fragment, in execution order.
+    pub faults: Vec<Fault>,
+}
+
 /// Run `circuit` with stochastic faults from `model` on the statevector
 /// simulator, tracking classical bits and `if` guards exactly like
 /// [`qcc_sim::run_statevector`].
@@ -305,16 +318,63 @@ pub fn run_noisy(
 ) -> Result<NoisySimulation, NoiseError> {
     model.validate()?;
     let mut state = StateVector::zero_state(circuit.num_qubits());
+    let mut clbits = vec![false; circuit.num_clbits() as usize];
+    let segment = run_noisy_segment(&mut state, &mut clbits, circuit, model, rng)?;
+    Ok(NoisySimulation {
+        state,
+        outcomes: segment.outcomes,
+        faults: segment.faults,
+    })
+}
+
+/// Run one fragment of `circuit` with faults on an existing state.
+///
+/// `state` must have the same width as `circuit`, and `clbits` must cover
+/// every classical bit the fragment reads or writes. Fragments must not split
+/// an `if ... endif` region. This is the primitive a simulated
+/// controller/codec loop uses to intervene between syndrome rounds: run a
+/// segment, decode, apply a correction, then continue with the same state.
+pub fn run_noisy_segment(
+    state: &mut StateVector,
+    clbits: &mut [bool],
+    circuit: &Circuit,
+    model: &NoiseModel,
+    rng: &mut impl Rng,
+) -> Result<NoisySegment, NoiseError> {
+    run_noisy_segment_with(state, clbits, circuit, model, rng, None)
+}
+
+/// Like [`run_noisy_segment`], but invokes `handler` at every `decode` node
+/// and applies the correction gates it returns. Correction gates are
+/// classical control actions: they are applied fault-free.
+pub fn run_noisy_segment_with(
+    state: &mut StateVector,
+    clbits: &mut [bool],
+    circuit: &Circuit,
+    model: &NoiseModel,
+    rng: &mut impl Rng,
+    mut handler: Option<&mut dyn DecodeHandler>,
+) -> Result<NoisySegment, NoiseError> {
+    model.validate()?;
+    assert_eq!(
+        state.num_qubits(),
+        circuit.num_qubits(),
+        "segment state width must match the fragment"
+    );
+    assert!(
+        clbits.len() >= circuit.num_clbits() as usize,
+        "clbit record must cover the fragment"
+    );
     let mut outcomes = Vec::new();
     let mut faults = Vec::new();
-    let mut clbits = vec![false; circuit.num_clbits() as usize];
+    let mut since_decode: Vec<MeasurementOutcome> = Vec::new();
     let mut skip_depth = 0usize;
     for node in circuit.iter() {
         if node.op.is_if() {
             if skip_depth > 0 {
                 skip_depth += 1;
             } else if let Some(cond) = node.condition {
-                if !qcc_sim::condition_holds(&cond, &clbits) {
+                if !qcc_sim::condition_holds(&cond, clbits) {
                     skip_depth = 1;
                 }
             }
@@ -332,7 +392,7 @@ pub fn run_noisy(
             if let Some(fault) = sample_gate_faults(model, node.qubits, rng) {
                 if let FaultKind::Pauli(ref paulis) = fault {
                     for &(q, ch) in paulis {
-                        apply_pauli(&mut state, q, ch);
+                        apply_pauli(state, q, ch);
                     }
                 }
                 faults.push(Fault {
@@ -354,16 +414,18 @@ pub fn run_noisy(
                 });
             }
             clbits[c as usize] = reported;
-            outcomes.push(MeasurementOutcome {
+            let record = MeasurementOutcome {
                 qubit: q,
                 clbit: c,
                 outcome: reported,
-            });
+            };
+            outcomes.push(record);
+            since_decode.push(record);
         } else if node.is_reset() {
             let q = node.qubits[0];
             state.reset(q, rng);
             if model.reset_flip > 0.0 && rng.random::<f64>() < model.reset_flip {
-                apply_pauli(&mut state, q, 'X');
+                apply_pauli(state, q, 'X');
                 faults.push(Fault {
                     node: node.id,
                     kind: FaultKind::ResetFlip { qubit: q },
@@ -371,15 +433,26 @@ pub fn run_noisy(
             }
         } else if node.is_barrier() {
             // Compiler fence only.
+        } else if node.is_decode() {
+            if let Some(h) = handler.as_deref_mut() {
+                let event = DecodeEvent {
+                    node: node.id,
+                    policy: node.cert_policy,
+                    qubits: node.qubits.to_vec(),
+                    outcomes: std::mem::take(&mut since_decode),
+                    clbits: clbits.to_vec(),
+                };
+                for (kind, qubits, params) in h.on_decode(&event)? {
+                    state.apply_gate(kind, &qubits, &params)?;
+                }
+            } else {
+                since_decode.clear();
+            }
         } else {
             unreachable!("unknown opcode in validated circuit");
         }
     }
-    Ok(NoisySimulation {
-        state,
-        outcomes,
-        faults,
-    })
+    Ok(NoisySegment { outcomes, faults })
 }
 
 #[cfg(test)]

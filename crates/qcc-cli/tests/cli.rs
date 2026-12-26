@@ -482,3 +482,99 @@ fn failed_output_never_clobbers_existing_file_or_partially_writes_stdout() {
         "failed QASM encode must not emit partial stdout"
     );
 }
+
+#[test]
+fn certify_inserts_decode_point_and_writes_manifest() {
+    let input = temp_file("bell-cert.qasm", BELL_QASM.as_bytes());
+    let manifest = temp_path("bell-cert.manifest.json");
+    let out = qcc(&[
+        "compile",
+        input.str(),
+        "--certify",
+        "--format",
+        "json",
+        "--manifest",
+        manifest.to_str().unwrap(),
+        "--decode-deadline",
+        "300",
+        "--gap-threshold",
+        "0.5",
+    ]);
+    assert!(out.status.success(), "stderr: {}", stderr_str(&out));
+    let circuit = from_json(&stdout_str(&out)).unwrap();
+    let decodes: Vec<_> = circuit.iter().filter(|n| n.is_decode()).collect();
+    assert_eq!(decodes.len(), 1);
+    assert_eq!(decodes[0].qubits, &[0, 1]);
+    let policy = circuit
+        .cert_policy(decodes[0].cert_policy.unwrap())
+        .copied()
+        .unwrap();
+    assert_eq!(policy.deadline_cycles, 300);
+    assert_eq!(policy.gap_threshold_q16, 32768);
+    assert_eq!(policy.decoder_id, 1);
+    assert_eq!(policy.escalate_to, 2);
+
+    let text = fs::read_to_string(&manifest).unwrap();
+    assert!(text.contains("\"cert_schema\": 1"), "{text}");
+    assert!(text.contains("\"deadline_cycles\": 300"), "{text}");
+    assert!(text.contains("\"node_index\": 3"), "{text}");
+    let _ = fs::remove_file(&manifest);
+}
+
+#[test]
+fn certify_survives_target_transpilation() {
+    let src = "\
+OPENQASM 2.0;
+include \"qelib1.inc\";
+qreg q[3];
+creg c[3];
+h q[0];
+cx q[0], q[2];
+barrier q[0], q[1], q[2];
+measure q -> c;
+";
+    let input = temp_file("cert-route.qasm", src.as_bytes());
+    let binary = temp_path("cert-route.qcc");
+    let manifest = temp_path("cert-route.manifest.json");
+    let out = qcc(&[
+        "compile",
+        input.str(),
+        "--target",
+        "line",
+        "--qubits",
+        "3",
+        "--certify",
+        "--format",
+        "binary",
+        "-o",
+        binary.to_str().unwrap(),
+        "--manifest",
+        manifest.to_str().unwrap(),
+    ]);
+    assert!(out.status.success(), "stderr: {}", stderr_str(&out));
+    let circuit = from_binary(&fs::read(&binary).unwrap()).unwrap();
+    let decodes: Vec<_> = circuit.iter().filter(|n| n.is_decode()).collect();
+    assert_eq!(
+        decodes.len(),
+        2,
+        "one point after the barrier, one at the end"
+    );
+    assert_eq!(decodes[0].qubits.len(), 3);
+    assert!(decodes[0].qubits.iter().all(|&q| q < 3));
+    let policy = circuit
+        .cert_policy(decodes[0].cert_policy.unwrap())
+        .copied()
+        .unwrap();
+    assert_eq!(policy.block_id, 0);
+    let _ = fs::remove_file(&binary);
+    let _ = fs::remove_file(&manifest);
+}
+
+#[test]
+fn certify_refuses_qasm_output() {
+    let input = temp_file("bell-cert-qasm.qasm", BELL_QASM.as_bytes());
+    let out = qcc(&["compile", input.str(), "--certify"]);
+    assert!(!out.status.success(), "QASM cannot express decode nodes");
+    let err = stderr_str(&out);
+    assert!(err.contains("decode"), "stderr: {err}");
+}

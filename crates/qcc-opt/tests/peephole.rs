@@ -393,3 +393,30 @@ fn opcode_sequence_preserved_for_static_rewrites() {
     let ops: Vec<OpCode> = c.iter().map(|n| n.op).collect();
     assert_eq!(ops, vec![OpCode::BARRIER, OpCode::MEASURE]);
 }
+
+#[test]
+fn decode_point_is_a_fence_for_peephole() {
+    let mut c = Circuit::new(1, 0);
+    let policy = qcc_core::CertPolicy {
+        block_id: 0,
+        decoder_id: 1,
+        escalate_to: 0,
+        model_id: 1,
+        deadline_cycles: 250,
+        gap_threshold_q16: 0,
+    };
+    let p = c.add_cert_policy(policy);
+    one(&mut c, H, 0, &[]);
+    c.add_decode(p, &[0]);
+    one(&mut c, H, 0, &[]);
+    peephole(&mut c);
+    assert_eq!(
+        kinds(&c),
+        vec![H, H],
+        "peephole must not cancel or fuse across a decode fence"
+    );
+    assert_eq!(c.cert_policies(), &[policy]);
+    let decode_nodes: Vec<_> = c.iter().filter(|n| n.is_decode()).collect();
+    assert_eq!(decode_nodes.len(), 1);
+    assert_eq!(decode_nodes[0].cert_policy, Some(0));
+}

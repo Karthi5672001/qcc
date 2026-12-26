@@ -183,13 +183,15 @@ impl Lowerer {
 
 /// Lower every gate in `circuit` to `basis`.
 ///
-/// Non-gate nodes (barriers, measurements, resets, conditionals) are copied in
-/// order. Gates inside `IF ... END_IF` regions stay inside their region.
+/// Non-gate nodes (barriers, measurements, resets, conditionals, certificate
+/// decode points) are copied in order. Gates inside `IF ... END_IF` regions
+/// stay inside their region.
 pub fn lower_to_basis(circuit: &Circuit, basis: NativeBasis) -> Circuit {
-    let mut lowerer = Lowerer {
-        basis,
-        out: Circuit::new(circuit.num_qubits(), circuit.num_clbits()),
-    };
+    let mut out = Circuit::new(circuit.num_qubits(), circuit.num_clbits());
+    for policy in circuit.cert_policies() {
+        out.add_cert_policy(*policy);
+    }
+    let mut lowerer = Lowerer { basis, out };
     for node in circuit.iter() {
         if let Some(kind) = node.op.as_gate() {
             lowerer.lower_gate(kind, node.qubits, node.params);
@@ -205,6 +207,12 @@ pub fn lower_to_basis(circuit: &Circuit, basis: NativeBasis) -> Circuit {
                 .add_if(node.condition.expect("IF node must carry a condition"));
         } else if node.is_end_if() {
             lowerer.out.add_end_if();
+        } else if node.is_decode() {
+            lowerer.out.add_decode(
+                node.cert_policy
+                    .expect("decode node carries a policy index"),
+                node.qubits,
+            );
         }
     }
     lowerer.out

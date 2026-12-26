@@ -146,6 +146,9 @@ impl RewritePlan {
         );
 
         let mut rebuilt = Circuit::new(circuit.num_qubits(), circuit.num_clbits());
+        for policy in circuit.cert_policies() {
+            rebuilt.add_cert_policy(*policy);
+        }
         let mut ri = 0usize;
         let mut ii = 0usize;
         for i in 0..old_len {
@@ -171,6 +174,12 @@ impl RewritePlan {
                 rebuilt.add_if(node.condition.expect("if node must have a condition"));
             } else if node.is_end_if() {
                 rebuilt.add_end_if();
+            } else if node.is_decode() {
+                rebuilt.add_decode(
+                    node.cert_policy
+                        .expect("decode node carries a policy index"),
+                    node.qubits,
+                );
             } else {
                 unreachable!("unknown operation in circuit arena");
             }

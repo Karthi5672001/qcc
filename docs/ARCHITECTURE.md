@@ -173,8 +173,39 @@ To add a pass: implement `Pass`, use analyses where available, emit a `RewritePl
 - `exact_class_weights` enumerates all \(4^n\) Pauli errors for \(n\le9\) and returns exact class probabilities, best/second class, margin, and total syndrome probability.
 - `CertifiedDecoder` attaches a level-2 exact certificate to any decoder's correction without changing it.
 - Harness: Hoeffding interval certificates, coverage experiment, record fault sweep.
-- Not implemented: level-1 matching/LP dual bounds, level-3 records from real estimates, level-4 fault-event records, escalation, streaming, FPGA, composed budget.
+- Not implemented: level-1 matching/LP dual bounds, level-3 records from real estimates, level-4 fault-event records, production hardware streaming, FPGA, composed budget.
 - The certificate never changes the correction; version bumps on schema change; seeded determinism.
+
+### Certificate-aware compilation (`decode` nodes)
+
+The IR carries a `DECODE` opcode (`OpCode::DECODE`, 0x0105) plus a side table of
+`CertPolicy` records (block, decoder id, escalation id, model id, deadline,
+gap threshold). A decode node is a classical fence covering the qubits of one
+logical block:
+
+- `qcc-core`: `Circuit::add_cert_policy`, `Circuit::add_decode`; nodes stay 12 bytes.
+- `qcc-format`: JSON `{"op":"decode", ...}` with inline policy fields; binary
+  `QCCB` v2 (tag `0x07` plus a policy table after the header). Writers emit v1
+  when the table is empty, so plain circuits are byte-identical.
+- `qcc-pass`: `DecodePlan` analysis, `decode_points`, `insert_decode_points`;
+  `WireIndex` treats decode nodes as fences; `RewritePlan::apply` preserves them.
+- `qcc-target` / `qcc-synth`: routing remaps decode qubits to current physical
+  qubits; basis lowering copies decode nodes and the policy table; partitioning
+  requires a decode point to lie in one module.
+- `qcc-sched`: `TimingModel::decode_duration` (default 0) makes a decode point a
+  timed barrier, so a schedule makespan includes decoder latency.
+- `qcc-sim` / `qcc-qec`: `run_statevector_segment_with`,
+  `run_stabilizer_segment_with` and `run_noisy_segment_with` take a
+  `DecodeHandler`; at each decode node it receives a `DecodeEvent` (node,
+  policy, qubits, outcomes since the previous decode point, clbits) and
+  returns correction gates that are applied fault-free.
+- `qcc` CLI: `--certify` inserts decode points after every barrier and at the
+  end; `--manifest <PATH>` (or `<output>.cert.json`) writes a small JSON
+  manifest; `--decode-deadline`, `--decoder-id`, `--escalate-to`, `--model-id`,
+  `--gap-threshold`, `--decode-duration` configure the policy. QASM 2 output
+  refuses decode nodes; use JSON or binary.
+- `qcc_certificate/tests/controller.rs` is a host-loop controller experiment:
+  segmented encode/readout, `CertifiedDecoder`, commit/escalate/abort policies.
 
 ---
 

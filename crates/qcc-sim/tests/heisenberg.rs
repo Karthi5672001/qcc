@@ -106,7 +106,10 @@ fn trotter_state(dt: f64) -> Vec<Complex64> {
     trotter_step(&mut circuit, dt);
     let mut rng = ChaCha8Rng::seed_from_u64(1);
     let run = run_statevector(&circuit, &mut rng).expect("statevector simulation");
-    assert!((run.state.norm_sqr() - 1.0).abs() < 1e-12, "state must be normalized");
+    assert!(
+        (run.state.norm_sqr() - 1.0).abs() < 1e-12,
+        "state must be normalized"
+    );
     run.state.amplitudes().to_vec()
 }
 

@@ -1,5 +1,5 @@
 use qcc_core::random::{RandomCircuitConfig, random_circuit};
-use qcc_core::{Circuit, Condition, GateKind, NodeId};
+use qcc_core::{CertPolicy, Circuit, Condition, GateKind, NodeId};
 use qcc_sched::{ScheduleError, TimingModel, makespan, schedule};
 
 fn approx(a: f64, b: f64) {
@@ -291,4 +291,28 @@ fn schedules_a_transpiled_target_circuit() {
         approx(timing.end - timing.start, expected_dur);
         assert!(s.slack(id) >= -1e-9);
     }
+}
+
+#[test]
+fn decode_point_adds_timed_fence() {
+    let mut c = Circuit::new(2, 0);
+    let h = c.add_gate(GateKind::H, &[0], &[]);
+    let policy = c.add_cert_policy(CertPolicy {
+        block_id: 0,
+        decoder_id: 1,
+        escalate_to: 0,
+        model_id: 7,
+        deadline_cycles: 250,
+        gap_threshold_q16: 0,
+    });
+    let d = c.add_decode(policy, &[0, 1]);
+    let x = c.add_gate(GateKind::X, &[0], &[]);
+
+    let model = TimingModel::unit().with_decode_duration(5.0);
+    let s = schedule(&c, &model).unwrap();
+    approx(s.timing(h).end, 1.0);
+    approx(s.timing(d).start, 1.0);
+    approx(s.timing(d).end, 6.0);
+    approx(s.timing(x).start, 6.0);
+    approx(s.makespan(), 7.0);
 }

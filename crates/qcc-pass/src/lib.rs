@@ -25,7 +25,10 @@ pub mod manager;
 pub mod parallel;
 pub mod plan;
 
-pub use analysis::{Analysis, AnalysisCache, NONE, WireIndex, gate_depth};
+pub use analysis::{
+    Analysis, AnalysisCache, DecodePlan, DecodePointInfo, NONE, WireIndex, decode_points,
+    gate_depth, insert_decode_points,
+};
 pub use manager::{Pass, PassManager, PassStats, PlanCtx};
 pub use parallel::map;
 pub use plan::{NewGate, RewritePlan};

@@ -163,7 +163,10 @@ impl WireIndex {
             if depth > 0 {
                 guarded[i] = true;
             }
-            if node.is_barrier() {
+            if node.is_barrier() || node.is_decode() {
+                // Barriers and certificate decode points are fences: no
+                // optimisation may move an operation across them on the
+                // covered qubits.
                 for &q in node.qubits {
                     last[q as usize] = NONE;
                     last_epoch[q as usize] = epoch;
@@ -237,6 +240,93 @@ impl Analysis for WireIndex {
     fn compute(circuit: &Circuit) -> Self::Output {
         Self::build(circuit)
     }
+}
+
+/// One certificate decode point found in a circuit.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DecodePointInfo {
+    pub node: NodeId,
+    /// Side-table index into `Circuit::cert_policies`.
+    pub policy: usize,
+    /// Qubits the decode point covers.
+    pub qubits: Vec<u32>,
+}
+
+/// All certificate decode points in a circuit, in program order.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DecodePlan {
+    pub points: Vec<DecodePointInfo>,
+}
+
+impl Analysis for DecodePlan {
+    type Output = DecodePlan;
+
+    fn compute(circuit: &Circuit) -> Self::Output {
+        Self {
+            points: decode_points(circuit),
+        }
+    }
+}
+
+/// Scan `circuit` for `decode` nodes.
+pub fn decode_points(circuit: &Circuit) -> Vec<DecodePointInfo> {
+    circuit
+        .iter()
+        .filter(|n| n.is_decode())
+        .map(|n| DecodePointInfo {
+            node: n.id,
+            policy: n.cert_policy.expect("decode node carries a policy index"),
+            qubits: n.qubits.to_vec(),
+        })
+        .collect()
+}
+
+/// Rebuild `circuit` with decode points inserted after every barrier (if
+/// `at_barriers`) and always at the end, all under a fresh copy of `policy`.
+/// Returns the node indices of the inserted decode nodes in the new circuit.
+pub fn insert_decode_points(
+    circuit: &mut Circuit,
+    policy: qcc_core::CertPolicy,
+    at_barriers: bool,
+) -> Vec<usize> {
+    let old = std::mem::replace(
+        circuit,
+        Circuit::new(circuit.num_qubits(), circuit.num_clbits()),
+    );
+    let mut out = Circuit::new(old.num_qubits(), old.num_clbits());
+    for p in old.cert_policies() {
+        out.add_cert_policy(*p);
+    }
+    let policy_idx = out.add_cert_policy(policy);
+    let all_qubits: Vec<u32> = (0..old.num_qubits()).collect();
+    let mut inserted = Vec::new();
+    for node in old.iter() {
+        if let Some(kind) = node.op.as_gate() {
+            out.add_gate(kind, node.qubits, node.params);
+        } else if node.is_measure() {
+            out.add_measure(node.qubits[0], node.clbits[0]);
+        } else if node.is_reset() {
+            out.add_reset(node.qubits[0]);
+        } else if node.is_barrier() {
+            out.add_barrier(node.qubits);
+            // A decode point goes immediately after the barrier: the barrier
+            // marks the end of a syndrome-extraction round.
+            if at_barriers {
+                inserted.push(out.len());
+                out.add_decode(policy_idx, &all_qubits);
+            }
+        } else if node.is_if() {
+            out.add_if(node.condition.expect("if node has a condition"));
+        } else if node.is_end_if() {
+            out.add_end_if();
+        } else if node.is_decode() {
+            out.add_decode(node.cert_policy.expect("decode policy"), node.qubits);
+        }
+    }
+    inserted.push(out.len());
+    out.add_decode(policy_idx, &all_qubits);
+    *circuit = out;
+    inserted
 }
 
 #[cfg(test)]

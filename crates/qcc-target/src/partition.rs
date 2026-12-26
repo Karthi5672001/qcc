@@ -190,7 +190,13 @@ pub fn partition(circuit: &Circuit, map: &ModuleMap) -> Result<PartitionedCircui
         });
     }
     let mut modules: Vec<Circuit> = (0..map.num_modules())
-        .map(|_| Circuit::new(circuit.num_qubits(), circuit.num_clbits()))
+        .map(|_| {
+            let mut m = Circuit::new(circuit.num_qubits(), circuit.num_clbits());
+            for policy in circuit.cert_policies() {
+                m.add_cert_policy(*policy);
+            }
+            m
+        })
         .collect();
     let mut remote = Vec::new();
     for node in circuit.iter() {
@@ -237,6 +243,24 @@ pub fn partition(circuit: &Circuit, map: &ModuleMap) -> Result<PartitionedCircui
                     module.add_barrier(&local);
                 }
             }
+        } else if node.is_decode() {
+            // A decode point must live in a single module; the policy index
+            // is preserved because every module copied the policy table.
+            let policy = node
+                .cert_policy
+                .expect("decode node carries a policy index");
+            if node.qubits.is_empty() {
+                return Err(MapError::InvalidModuleMap {
+                    reason: "decode points with no qubits are not supported by partitioning",
+                });
+            }
+            let m = map.module_of(node.qubits[0]);
+            if node.qubits.iter().any(|&q| map.module_of(q) != m) {
+                return Err(MapError::InvalidModuleMap {
+                    reason: "decode points spanning modules are not supported yet",
+                });
+            }
+            modules[m].add_decode(policy, node.qubits);
         }
     }
     for m in &modules {

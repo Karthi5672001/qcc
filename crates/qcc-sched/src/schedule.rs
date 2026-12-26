@@ -94,6 +94,23 @@ pub fn schedule(circuit: &Circuit, model: &TimingModel) -> Result<Schedule, Sche
                 if let Some(frame) = guards.last_mut() {
                     frame.max_end = frame.max_end.max(t);
                 }
+            } else if node.is_decode() {
+                // Timed barrier: classical decode service occupies the
+                // covered qubits for the decode duration.
+                let dur = model.decode_duration();
+                let mut t = g_ready;
+                for &q in node.qubits {
+                    t = t.max(q_avail[q as usize]);
+                }
+                let end = t + dur;
+                for &q in node.qubits {
+                    q_avail[q as usize] = end;
+                }
+                *timing = OpTiming { start: t, end };
+                makespan = makespan.max(end);
+                if let Some(frame) = guards.last_mut() {
+                    frame.max_end = frame.max_end.max(end);
+                }
             } else if let Some(kind) = node.op.as_gate() {
                 let dur = model.gate_duration(kind);
                 let mut start = g_ready;
@@ -183,6 +200,24 @@ pub fn schedule(circuit: &Circuit, model: &TimingModel) -> Result<Schedule, Sche
                 for &q in node.qubits {
                     q_deadline[q as usize] = s;
                 }
+            }
+            latest_starts[idx] = s;
+            if let Some(frame) = bguards.last_mut() {
+                frame.bound = frame.bound.min(s);
+            }
+            continue;
+        }
+        if node.is_decode() {
+            let dur = model.decode_duration();
+            let mut s = makespan;
+            for &q in node.qubits {
+                s = s.min(q_deadline[q as usize] - dur);
+            }
+            if node.qubits.is_empty() {
+                s = makespan - dur;
+            }
+            for &q in node.qubits {
+                q_deadline[q as usize] = s;
             }
             latest_starts[idx] = s;
             if let Some(frame) = bguards.last_mut() {
