@@ -234,6 +234,64 @@ impl DecoderGraph {
         }
         Ok(correction)
     }
+
+    /// A feasible dual lower bound on the minimum correction weight for
+    /// `syndrome`, in this graph's edge-cost units.
+    ///
+    /// The defect set is treated as the terminals of a minimum-weight
+    /// perfect matching in the shortest-path metric, where any defect may
+    /// instead match the boundary. The matching LP dual assigns each defect
+    /// `y_t >= 0` with `y_u + y_v <= d(u, v)` and `y_t <= d(t, boundary)`.
+    /// Choosing `y_t = min(0.5 * nearest_other_defect_distance,
+    /// boundary_distance)` is feasible, so `sum_t y_t` is a lower bound on
+    /// the minimum-weight correction cost (0 for a zero syndrome). The bound
+    /// is exact for one or two defects and can be loose for larger defect
+    /// sets; it is never larger than the true minimum.
+    pub fn dual_lower_bound(&self, syndrome: &[bool]) -> Result<f64, DecodeError> {
+        let boundary = self.num_checks;
+        let mut defects: Vec<usize> = Vec::new();
+        for (node, &sidx) in self.syndrome_index.iter().enumerate() {
+            if *syndrome.get(sidx).unwrap_or(&false) {
+                defects.push(node);
+            }
+        }
+        if defects.is_empty() {
+            return Ok(0.0);
+        }
+        let path_cost = |qubits: &[u32]| -> f64 {
+            qubits
+                .iter()
+                .map(|&q| f64::from(self.costs[q as usize]))
+                .sum()
+        };
+        let mut lower = 0.0f64;
+        for &t in &defects {
+            // A code with no boundary edges (e.g. a torus) leaves the
+            // boundary unreachable: it imposes no dual constraint (infinite
+            // boundary distance).
+            let boundary_dist = self
+                .shortest_path(t, &|node| node == boundary)
+                .map(|(_, path)| path_cost(&path))
+                .unwrap_or(f64::INFINITY);
+            let nearest_other = if defects.len() > 1 {
+                self.shortest_path(t, &|node| {
+                    node != boundary && node != t && defects.contains(&node)
+                })
+                .map(|(_, path)| path_cost(&path))
+                .unwrap_or(f64::INFINITY)
+            } else {
+                f64::INFINITY
+            };
+            let y = (0.5 * nearest_other).min(boundary_dist);
+            if y.is_infinite() {
+                return Err(DecodeError::InvalidCode(
+                    "a defect is not connected to the boundary or another defect".to_string(),
+                ));
+            }
+            lower += y;
+        }
+        Ok(lower)
+    }
 }
 
 /// Greedy nearest-neighbour matching decoder over a CSS code's syndrome graph.

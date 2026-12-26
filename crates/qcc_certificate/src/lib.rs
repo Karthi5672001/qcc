@@ -20,6 +20,7 @@
 //! escalation policies are future work.
 
 pub mod certificate;
+pub mod dual;
 pub mod exact;
 pub mod harness;
 pub mod manifest;
@@ -31,6 +32,7 @@ pub use certificate::{
     STATUS_OK, STATUS_OPTIMAL, STATUS_TIMEOUT, STATUS_UNVERIFIED, correction_crc, crc32, flags,
     from_q0_16, from_q16_16, q0_16, q16_16, syndrome_crc,
 };
+pub use dual::DualCertifiedDecoder;
 pub use exact::{
     CertifiedDecoder, ExactSummary, MAX_EXACT_QUBITS, PauliChannel, exact_class_weights,
     logical_class,
