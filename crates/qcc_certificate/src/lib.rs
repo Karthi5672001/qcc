@@ -21,7 +21,13 @@
 //!   deterministic decode queue for latency-tail and backlog experiments.
 //! * [`spacetime`] wraps the class-aware repeated-round decoder and attaches
 //!   level-2 class certificates with tie/ambiguity flags.
+//! * [`campaign`] runs a seeded decoder-state fault-injection campaign
+//!   (memory, message, stale data, control, queue timeout, interface) that
+//!   emits level-4 fault events; [`budget`] composes logical risk, the fault
+//!   rate upper bound and queue timeout rate into one union-bound budget.
 
+pub mod budget;
+pub mod campaign;
 pub mod certificate;
 pub mod dual;
 pub mod exact;
@@ -31,6 +37,8 @@ pub mod manifest;
 pub mod queue;
 pub mod spacetime;
 
+pub use budget::{FailureBudget, compose_failure_budget};
+pub use campaign::{FaultCampaignConfig, FaultCampaignReport, run_fault_campaign};
 pub use certificate::{
     CERT_SIZE, CERT_VERSION, Certificate, CertificateError, KNOWN_FLAGS, LEVEL_CLASS, LEVEL_DUAL,
     LEVEL_FAULT, LEVEL_RELIABILITY, LEVEL_RESIDUAL, STATUS_AMBIGUOUS, STATUS_BOUNDED, STATUS_FAULT,
@@ -47,9 +55,11 @@ pub use fault::{
     FaultSummary, fault_events_from_record_sweep, wilson_interval,
 };
 pub use harness::{
-    CoverageReport, FaultSweep, IntervalCertificate, RecordFaultClass, coverage_experiment,
-    interval_certificate_record, record_fault_sweep, sampled_interval_certificate,
+    ClassInterval, CoverageReport, FaultSweep, INTERVAL_ENTRY_SIZE, INTERVAL_TABLE_HEADER_SIZE,
+    INTERVAL_TABLE_MAGIC, INTERVAL_TABLE_VERSION, IntervalCertificate, IntervalSideTable,
+    RecordFaultClass, SideTableError, coverage_experiment, interval_certificate_record,
+    interval_certificate_record_with_table, record_fault_sweep, sampled_interval_certificate,
 };
 pub use manifest::{CertManifest, ManifestDecodePoint, parse_manifest};
-pub use queue::{QueueConfig, QueueReport, simulate_queue};
+pub use queue::{JobOutcome, QueueConfig, QueueReport, simulate_queue, simulate_queue_jobs};
 pub use spacetime::{SpacetimeCertifiedDecoder, flatten_detector_slices};

@@ -137,11 +137,15 @@ can tell how much to trust the answer. There are four kinds of evidence:
   which say whether the correction had the right class, or class-aware
   spacetime decisions (minimum weight per logical class with multiplicity
   tie-breaking; certified optimal or flagged ambiguous);
-- level 1: a dual lower bound on the weight of any consistent correction,
+- level 1: a certified lower bound on the weight of any consistent correction
+  (exact minimum weight for up to 16 defects, nearest-defect dual above),
   giving a certified optimality gap;
 - level 3: statistical class intervals (Hoeffding) with a confidence and a
-  conservative margin bound;
-- level 4: 32-byte fault-event records for classical decoder faults.
+  conservative margin bound, plus a per-class interval side table keyed by
+  the record's `parent_id`;
+- level 4: 32-byte fault-event records for classical decoder faults, plus a
+  seeded decoder-state fault-injection campaign (memory, message, stale data,
+  control, queue timeout, interface) with Wilson intervals.
 
 A compiled circuit can carry **decode points** with a certificate policy
 (decoder id, deadline, gap threshold, escalation target). `qcc compile
@@ -154,8 +158,10 @@ that flags equal-weight class ties as ambiguous, plus a combined X/Z mode
 Circuit-level noise experiments use the real `NoiseModel` faults on a
 stabilizer simulator (repetition 3/5/7, plus Shor and toric scaling), and the
 queue model takes either modelled latency costs or measured wall-clock decode
-service times. Measurement-error-aware level-1/3 certificates, measured
-hardware latency and FPGA support are not there yet.
+service times. `compose_failure_budget` combines the logical risk, the Wilson
+upper bound on silent logical decoder faults and the queue timeout rate into
+a conservative union-bound failure budget. Measurement-error-aware level-1/3
+certificates, measured hardware latency and FPGA support are not there yet.
 
 ## How a compile actually goes
 
@@ -281,14 +287,16 @@ please re-run them on your machine instead of quoting these.
   check types; repetition codes use the single-sector decoder. All of these
   matchers reject hyperedge codes outright (Steane needs the lookup decoder).
 - Certificates are reference-grade. Implemented: the 48-byte record with
-  invariants and CRCs, exact class certification (≤9 qubits), dual weight
-  bounds from a nearest-defect matching dual, class-aware spacetime
-  certificates (optimal or ambiguous class with multiplicity tie-breaking),
-  sampled statistical interval records, 32-byte fault-event records from the
-  record sweep, and decode-point policies with a manifest. Not implemented:
-  full LP/blossom duals, per-class interval side tables, measurement-error-aware
-  level-1/3 certificates, a composed decoder-failure budget, and FPGA
-  support.
+  invariants and CRCs, exact class certification (≤9 qubits), weight bounds
+  that are exact for up to 16 defects and use the nearest-defect matching dual
+  above, class-aware spacetime certificates (optimal or ambiguous class with
+  multiplicity tie-breaking), sampled statistical interval records with a
+  per-class side table keyed by `parent_id`, 32-byte fault-event records and a
+  seeded decoder-state fault campaign, a union-bound failure budget over
+  logical risk, silent-logical fault rate and queue timeout rate, and
+  decode-point policies with a manifest. Not implemented: full LP/blossom dual
+  certificates, measurement-error-aware level-1/3 certificates, a
+  joint-probability budget model, and FPGA support.
 - Circuit-level experiments are stabilizer-simulated with a uniform noise
   model, not a full threshold study. Decoder latency numbers come from
   wall-clock timing on one development host converted at an assumed 1 GHz
@@ -323,7 +331,8 @@ M0-M10 are done (IR, front end, passes, synthesis, targets, scheduling,
 formats, scale hardening, logical QEC, magic states and noise, decoders).
 M11+ is in progress: hypergraph-product codes, graph and spacetime decoding
 (including combined CSS X/Z decoding), module partitioning, decode-point
-integration, certificate levels 0-4, the decode queue, and circuit-level noise
-scaling. `Cargo.toml` declares `MIT OR Apache-2.0`;
+integration, certificate levels 0-4 (including a level-3 per-class side table,
+seeded fault campaigns and a composed failure budget), the decode queue, and
+circuit-level noise scaling. `Cargo.toml` declares `MIT OR Apache-2.0`;
 there are no standalone license files in the tree yet, which is on the list
 to fix before any release.

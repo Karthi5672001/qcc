@@ -6,8 +6,11 @@
 //! graph):
 //!
 //! * `primal_cost` = weight of the returned correction;
-//! * `dual_bound` = a feasible lower bound on the weight of *any* correction
-//!   consistent with the syndrome (see `DecoderGraph::dual_lower_bound`);
+//! * `dual_bound` = a valid lower bound on the weight of *any* correction
+//!   consistent with the syndrome (see `DecoderGraph::dual_lower_bound`).
+//!   For at most `EXACT_DUAL_DEFECT_LIMIT` (16) defects it is the exact
+//!   minimum-weight T-join cost (tightest possible bound, subset DP); above
+//!   that it is the feasible nearest-defect matching dual;
 //! * `gap = primal_cost - dual_bound` is the certified optimality gap.
 //!
 //! If `gap == 0` and the residual is valid, the correction is certified

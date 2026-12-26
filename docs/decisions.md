@@ -630,3 +630,69 @@ assumed clock, not hardware cycles. The circuit-level study is a uniform-noise
 stabilizer simulation, not a full threshold study (no leakage, no mid-circuit
 feedback). Combined CSS decoding ignores Y correlations; keep that caveat in
 any comparison against a correlated decoder.
+
+## D23. Phase B: exact small-instance level-1 bound, level-3 side table, fault campaign and composed budget
+
+**Decision.**
+
+* **Tighter level-1 bound** (`qcc-decode::DecoderGraph::dual_lower_bound`):
+  for at most `EXACT_DUAL_DEFECT_LIMIT = 16` defects the returned bound is the
+  exact minimum-weight T-join cost, computed by subset DP over the defect set
+  in the shortest-path metric with boundary matching. It equals the minimum
+  weight of any consistent correction, so it is the tightest valid lower bound
+  (`OPTIMAL` exactly when the wrapped decoder's correction has that weight).
+  Above 16 defects the feasible nearest-defect dual
+  `y_t = min(0.5 * nearest_other_defect_distance, boundary_distance)` remains
+  the fallback. The 48-byte record layout is unchanged.
+* **Level-3 per-class side table** (`qcc-certificate::harness`):
+  `IntervalSideTable` is keyed by the record's `parent_id` and serialized
+  explicitly little-endian: magic `QILT` (4 bytes), version 1 (1), zero
+  reserved (3), `parent_id` u32, entry count u32, then 16-byte entries
+  (class u32, lower Q16.16 i32, upper Q16.16 i32, zero reserved u32).
+  `from_intervals` clamps to `[0, 1]` and rounds to Q16.16;
+  `to_le_bytes`/`from_le_bytes` validate magic, version, reserved fields,
+  declared length, duplicate classes, range and ordering.
+  `interval_certificate_record_with_table` returns both the level-3 record
+  and the side table sharing `parent_id`.
+* **Level-4 seeded decoder-state fault campaign** (`campaign.rs`):
+  `run_fault_campaign(code, config, rng)` samples weight-1/2 reference X
+  errors per round, decodes with the greedy matching decoder and dual
+  certificate, and injects one seeded fault of each class per round:
+  memory (decoder decision-register logical-class bit flip -> silent
+  logical), message (flipped correction bit on the decoder-controller link ->
+  detected by residual verification), stale data (previous round's
+  certificate -> detected by syndrome integrity unless syndromes match),
+  control (commit gate drops the correction -> detected by residual unless
+  the syndrome was zero), timeout (service-time spike through
+  `simulate_queue_jobs` -> missed deadline detected, latency delta recorded),
+  and interface (full 48-byte record sweep per round, classified as
+  `FaultClass::Interface`). Detection and impact are computed from the
+  pipeline checks. Seed 2026 on repetition(5), 24 rounds: 1272 events, 579
+  detected, 693 silent, 381 silent-logical (24 memory + 357 interface);
+  fault-free queue stable with 0 deadline misses.
+* **Composed decoder-failure budget** (`budget.rs`):
+  `compose_failure_budget(logical_risk, Option<&FaultSummary>, &QueueReport)`
+  returns the clamped logical risk, the Wilson 95% upper bound on the silent
+  logical-fault fraction, the queue timeout fraction
+  (`missed_deadlines / jobs`, 0 for an empty queue), and their clamped sum as
+  a conservative union bound. `FailureBudget::meets_target(t)` compares the
+  total with a target.
+
+**Why.** Phase B closes the certificate-stack gaps that were open since D20:
+the level-1 bound is now tight on every instance up to 16 defects (the old
+nearest-defect dual turned out to be loose only through the fallback, while
+repetition(5) greedy decoding itself is suboptimal on some syndromes, so
+`BOUNDED` now means a real optimality gap rather than a weak bound); level-3
+records can carry the full per-class intervals they were derived from; level-4
+fault accounting is driven by a seeded pipeline campaign rather than a single
+record sweep; and the logical, classical-fault and timeout terms are composed
+into one auditable union bound.
+
+**Obligations.** Keep the 16-defect threshold explicit; the exact DP is
+exponential in defect count and is meant for small syndromes. The side table
+is a separate versioned format (not inside the 48-byte hot record); a schema
+change must bump its version. Campaign outcomes must remain computed by the
+pipeline checks, not hand-labelled; silent-logical rates are dominated by
+interface sweep events in the current pipeline, so the union bound is
+deliberately conservative. The budget is a union bound, not an independence
+model; do not present it as a calibrated joint probability.

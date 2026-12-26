@@ -14,7 +14,7 @@
 
 use crate::certificate::{
     CERT_SIZE, Certificate, CertificateError, LEVEL_RELIABILITY, STATUS_AMBIGUOUS, STATUS_BOUNDED,
-    STATUS_UNVERIFIED, correction_crc, flags, q0_16, q16_16, syndrome_crc,
+    STATUS_UNVERIFIED, correction_crc, flags, from_q16_16, q0_16, q16_16, syndrome_crc,
 };
 use qcc_decode::syndrome_of;
 use qcc_qec::{PauliString, StabilizerCode};
@@ -339,6 +339,296 @@ pub fn interval_certificate_record(
     cert.validate(deadline_cycles)?;
     cert.check_integrity(syndrome, correction)?;
     Ok(cert)
+}
+
+/// Magic bytes at the start of a serialized interval side table.
+pub const INTERVAL_TABLE_MAGIC: [u8; 4] = *b"QILT";
+/// Version of the serialized interval side-table layout.
+pub const INTERVAL_TABLE_VERSION: u8 = 1;
+/// Header size of a serialized interval side table (bytes).
+///
+/// Layout: magic `b"QILT"` (4), version `u8` (1), reserved zero (3),
+/// `parent_id` `u32` (4), entry count `u32` (4), then fixed 16-byte entries.
+pub const INTERVAL_TABLE_HEADER_SIZE: usize = 16;
+/// Size of one serialized per-class interval entry (bytes): class `u32`,
+/// lower Q16.16 `i32`, upper Q16.16 `i32`, reserved zero `u32`.
+pub const INTERVAL_ENTRY_SIZE: usize = 16;
+
+/// One per-class probability interval stored in a level-3 side table.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ClassInterval {
+    /// Logical class id (index into `IntervalCertificate::intervals`).
+    pub class: u32,
+    /// Lower probability bound, Q16.16, in `[0, 1]`.
+    pub lower_q16: i32,
+    /// Upper probability bound, Q16.16, in `[0, 1]`.
+    pub upper_q16: i32,
+}
+
+impl ClassInterval {
+    /// `(lower, upper)` as probabilities.
+    pub fn bounds(&self) -> (f64, f64) {
+        (from_q16_16(self.lower_q16), from_q16_16(self.upper_q16))
+    }
+}
+
+/// Errors from side-table validation or serialization.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SideTableError {
+    /// Input bytes end before the header or declared entries.
+    Truncated,
+    /// Leading magic bytes are not [`INTERVAL_TABLE_MAGIC`].
+    BadMagic([u8; 4]),
+    /// Version byte is not [`INTERVAL_TABLE_VERSION`].
+    UnsupportedVersion(u8),
+    /// A reserved field is not zero (`"header"` or `"entry"`).
+    NonZeroReserved(&'static str),
+    /// Byte length does not match the declared entry count.
+    LengthMismatch { declared: usize, actual: usize },
+    /// Entry count does not fit in `u32`.
+    TooManyEntries(usize),
+    /// Two entries carry the same class id.
+    DuplicateClass(u32),
+    /// Lower bound exceeds upper bound.
+    InvertedInterval {
+        class: u32,
+        lower_q16: i32,
+        upper_q16: i32,
+    },
+    /// Bounds lie outside `[0, 1]` in Q16.16.
+    OutOfRange {
+        class: u32,
+        lower_q16: i32,
+        upper_q16: i32,
+    },
+}
+
+impl std::fmt::Display for SideTableError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            SideTableError::Truncated => write!(f, "interval side table is truncated"),
+            SideTableError::BadMagic(m) => write!(f, "bad interval side table magic {m:?}"),
+            SideTableError::UnsupportedVersion(v) => {
+                write!(f, "unsupported interval side table version {v}")
+            }
+            SideTableError::NonZeroReserved(where_) => {
+                write!(f, "non-zero reserved field in interval side table {where_}")
+            }
+            SideTableError::LengthMismatch { declared, actual } => write!(
+                f,
+                "interval side table declares {declared} entries but has {actual} bytes"
+            ),
+            SideTableError::TooManyEntries(n) => {
+                write!(f, "interval side table has too many entries: {n}")
+            }
+            SideTableError::DuplicateClass(c) => {
+                write!(f, "duplicate class {c} in interval side table")
+            }
+            SideTableError::InvertedInterval {
+                class,
+                lower_q16,
+                upper_q16,
+            } => write!(
+                f,
+                "class {class} interval is inverted: {lower_q16} > {upper_q16}"
+            ),
+            SideTableError::OutOfRange {
+                class,
+                lower_q16,
+                upper_q16,
+            } => write!(
+                f,
+                "class {class} interval [{lower_q16}, {upper_q16}] is outside [0, 1]"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for SideTableError {}
+
+/// Per-class interval side table for a level-3 record, keyed by the record's
+/// `parent_id`.
+///
+/// The 48-byte certificate stores only a conservative margin bound, confidence
+/// and ESS; this table stores the full per-class intervals. Serialization is
+/// explicit and little-endian, with a magic, version, parent id, entry count
+/// and 16-byte entries.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IntervalSideTable {
+    /// Key matching `Certificate::parent_id` on the level-3 record.
+    pub parent_id: u32,
+    /// Per-class intervals (class ids unique, bounds valid Q16.16 in `[0, 1]`).
+    pub entries: Vec<ClassInterval>,
+}
+
+impl IntervalSideTable {
+    /// Build a side table from sampled intervals, clamping to `[0, 1]` and
+    /// rounding to Q16.16.
+    pub fn from_intervals(parent_id: u32, intervals: &IntervalCertificate) -> Self {
+        let entries = intervals
+            .intervals
+            .iter()
+            .enumerate()
+            .map(|(class, &(lo, hi))| {
+                let lo = lo.clamp(0.0, 1.0);
+                let hi = hi.clamp(0.0, 1.0).max(lo);
+                ClassInterval {
+                    class: class as u32,
+                    lower_q16: q16_16(lo),
+                    upper_q16: q16_16(hi),
+                }
+            })
+            .collect();
+        Self { parent_id, entries }
+    }
+
+    /// Number of stored classes.
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// Whether the table has no entries.
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    /// Probability bounds for `class`, if present.
+    pub fn for_class(&self, class: u32) -> Option<(f64, f64)> {
+        self.entries
+            .iter()
+            .find(|entry| entry.class == class)
+            .map(ClassInterval::bounds)
+    }
+
+    /// Validate uniqueness, ordering and range of every entry.
+    pub fn validate(&self) -> Result<(), SideTableError> {
+        if self.entries.len() > u32::MAX as usize {
+            return Err(SideTableError::TooManyEntries(self.entries.len()));
+        }
+        for (i, entry) in self.entries.iter().enumerate() {
+            if self.entries[..i].iter().any(|p| p.class == entry.class) {
+                return Err(SideTableError::DuplicateClass(entry.class));
+            }
+            if entry.lower_q16 < 0 || entry.upper_q16 > 0x1_0000 {
+                return Err(SideTableError::OutOfRange {
+                    class: entry.class,
+                    lower_q16: entry.lower_q16,
+                    upper_q16: entry.upper_q16,
+                });
+            }
+            if entry.lower_q16 > entry.upper_q16 {
+                return Err(SideTableError::InvertedInterval {
+                    class: entry.class,
+                    lower_q16: entry.lower_q16,
+                    upper_q16: entry.upper_q16,
+                });
+            }
+        }
+        Ok(())
+    }
+
+    /// Serialize explicitly into the header + fixed-entry little-endian form.
+    pub fn to_le_bytes(&self) -> Result<Vec<u8>, SideTableError> {
+        self.validate()?;
+        let mut out = Vec::with_capacity(
+            INTERVAL_TABLE_HEADER_SIZE + self.entries.len() * INTERVAL_ENTRY_SIZE,
+        );
+        out.extend_from_slice(&INTERVAL_TABLE_MAGIC);
+        out.push(INTERVAL_TABLE_VERSION);
+        out.extend_from_slice(&[0u8; 3]);
+        out.extend_from_slice(&self.parent_id.to_le_bytes());
+        out.extend_from_slice(&(self.entries.len() as u32).to_le_bytes());
+        for entry in &self.entries {
+            out.extend_from_slice(&entry.class.to_le_bytes());
+            out.extend_from_slice(&entry.lower_q16.to_le_bytes());
+            out.extend_from_slice(&entry.upper_q16.to_le_bytes());
+            out.extend_from_slice(&0u32.to_le_bytes());
+        }
+        Ok(out)
+    }
+
+    /// Parse and validate the explicit little-endian form.
+    pub fn from_le_bytes(bytes: &[u8]) -> Result<Self, SideTableError> {
+        if bytes.len() < INTERVAL_TABLE_HEADER_SIZE {
+            return Err(SideTableError::Truncated);
+        }
+        let magic = [bytes[0], bytes[1], bytes[2], bytes[3]];
+        if magic != INTERVAL_TABLE_MAGIC {
+            return Err(SideTableError::BadMagic(magic));
+        }
+        if bytes[4] != INTERVAL_TABLE_VERSION {
+            return Err(SideTableError::UnsupportedVersion(bytes[4]));
+        }
+        if bytes[5..8].iter().any(|&b| b != 0) {
+            return Err(SideTableError::NonZeroReserved("header"));
+        }
+        let u32_at =
+            |i: usize| u32::from_le_bytes([bytes[i], bytes[i + 1], bytes[i + 2], bytes[i + 3]]);
+        let i32_at =
+            |i: usize| i32::from_le_bytes([bytes[i], bytes[i + 1], bytes[i + 2], bytes[i + 3]]);
+        let parent_id = u32_at(8);
+        let count = u32_at(12) as usize;
+        let expected = count
+            .checked_mul(INTERVAL_ENTRY_SIZE)
+            .and_then(|n| n.checked_add(INTERVAL_TABLE_HEADER_SIZE))
+            .ok_or(SideTableError::TooManyEntries(count))?;
+        if bytes.len() != expected {
+            if bytes.len() < expected {
+                return Err(SideTableError::Truncated);
+            }
+            return Err(SideTableError::LengthMismatch {
+                declared: count,
+                actual: bytes.len(),
+            });
+        }
+        let mut entries = Vec::with_capacity(count);
+        for i in 0..count {
+            let off = INTERVAL_TABLE_HEADER_SIZE + i * INTERVAL_ENTRY_SIZE;
+            if u32_at(off + 12) != 0 {
+                return Err(SideTableError::NonZeroReserved("entry"));
+            }
+            entries.push(ClassInterval {
+                class: u32_at(off),
+                lower_q16: i32_at(off + 4),
+                upper_q16: i32_at(off + 8),
+            });
+        }
+        let table = Self { parent_id, entries };
+        table.validate()?;
+        Ok(table)
+    }
+}
+
+/// Like [`interval_certificate_record`], but also builds the per-class
+/// [`IntervalSideTable`] keyed by `parent_id`, which is stored in the
+/// record's `parent_id` field (not covered by the record CRCs) for lookup.
+#[allow(clippy::too_many_arguments)]
+pub fn interval_certificate_record_with_table(
+    code: &StabilizerCode,
+    intervals: &IntervalCertificate,
+    chosen_class: usize,
+    syndrome: &[bool],
+    correction: &PauliString,
+    model_id: u32,
+    parent_id: u32,
+    deadline_cycles: u16,
+) -> Result<(Certificate, IntervalSideTable), CertificateError> {
+    let mut cert = interval_certificate_record(
+        code,
+        intervals,
+        chosen_class,
+        syndrome,
+        correction,
+        model_id,
+        deadline_cycles,
+    )?;
+    cert.parent_id = parent_id;
+    cert.validate(deadline_cycles)?;
+    let table = IntervalSideTable::from_intervals(parent_id, intervals);
+    table
+        .validate()
+        .map_err(|_| CertificateError::InvalidField("interval side table"))?;
+    Ok((cert, table))
 }
 
 #[cfg(test)]

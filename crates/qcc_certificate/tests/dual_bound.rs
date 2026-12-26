@@ -4,7 +4,10 @@
 use qcc_certificate::{
     DualCertifiedDecoder, LEVEL_DUAL, STATUS_BOUNDED, STATUS_OPTIMAL, flags, from_q16_16,
 };
-use qcc_decode::{ErrorType, GreedyMatchingDecoder, syndrome_of};
+use qcc_decode::{
+    DecodeError, Decoder, DecoderGraph, EXACT_DUAL_DEFECT_LIMIT, ErrorType, GreedyMatchingDecoder,
+    syndrome_of,
+};
 use qcc_qec::{PauliString, StabilizerCode};
 
 fn toric() -> StabilizerCode {
@@ -110,19 +113,147 @@ fn dual_certificates_are_valid_for_every_repetition5_syndrome() {
 }
 
 #[test]
-fn loose_bound_reports_bounded_with_gap() {
+fn exact_bound_turns_former_loose_cases_into_optimal() {
     let code = StabilizerCode::repetition(5).unwrap();
     let dec = repetition_decoder(&code, vec![1; code.n()]);
-    // Defects on checks 1, 2, 3: minimum weight 2, greedy correction weight 2,
-    // dual bound 1.5 (each defect contributes min(0.5, boundary distance)).
+    // Defects on checks 1, 2, 3: minimum weight 2 and greedy correction
+    // weight 2. The old nearest-defect dual gave only 1.5; the exact T-join
+    // bound is 2, so the record is now certified optimal.
     let syn = vec![false, true, true, true];
     assert_eq!(brute_force_min_x_weight(&code, &syn), 2);
     let (corr, cert) = dec.decode_certified(&syn, 250).unwrap();
     assert_eq!(corr.weight(), 2);
-    assert_eq!(cert.status, STATUS_BOUNDED);
+    assert_eq!(cert.status, STATUS_OPTIMAL);
     assert_eq!(from_q16_16(cert.primal_cost), 2.0);
-    assert_eq!(from_q16_16(cert.dual_bound), 1.5);
-    assert_eq!(cert.gap(), 32_768, "half a weight unit in Q16.16");
+    assert_eq!(from_q16_16(cert.dual_bound), 2.0);
+    assert_eq!(cert.gap(), 0);
+}
+
+/// A syndrome-valid but deliberately suboptimal decoder: it multiplies the
+/// greedy correction by the logical X operator, which preserves the syndrome
+/// but changes the logical class and weight.
+struct LogicalAugmented {
+    inner: GreedyMatchingDecoder,
+    logical_x: PauliString,
+}
+
+impl Decoder for LogicalAugmented {
+    fn syndrome_len(&self) -> usize {
+        self.inner.syndrome_len()
+    }
+
+    fn decode(&self, syndrome: &[bool]) -> Result<PauliString, DecodeError> {
+        let base = self.inner.decode(syndrome)?;
+        base.mul(&self.logical_x)
+            .map_err(|e| DecodeError::InvalidCode(e.to_string()))
+    }
+}
+
+#[test]
+fn suboptimal_valid_correction_is_bounded_with_exact_gap() {
+    let code = StabilizerCode::repetition(5).unwrap();
+    let logical_x = code.logical_x()[0].clone();
+    assert_eq!(logical_x.weight(), 5);
+    let augmented = LogicalAugmented {
+        inner: GreedyMatchingDecoder::new(&code).unwrap(),
+        logical_x,
+    };
+    let dec = DualCertifiedDecoder::new(&code, ErrorType::X, vec![1; 5], augmented, 1).unwrap();
+    // X on qubit 4: minimum correction weight 1; multiplying by the logical X
+    // on all five qubits leaves X on qubits 0..3, weight 4, with the same
+    // syndrome.
+    let syn = syndrome_of(&code, &x_error(&code, 4));
+    let (corr, cert) = dec.decode_certified(&syn, 250).unwrap();
+    cert.validate(250).unwrap();
+    cert.check_integrity(&syn, &corr).unwrap();
+    assert_eq!(corr.weight(), 4);
+    assert_eq!(brute_force_min_x_weight(&code, &syn), 1);
+    assert_eq!(cert.status, STATUS_BOUNDED);
+    assert_eq!(from_q16_16(cert.dual_bound), 1.0);
+    assert_eq!(from_q16_16(cert.primal_cost), 4.0);
+    assert_eq!(from_q16_16(cert.gap()), 3.0);
+    assert_eq!(cert.gap(), 3 * 65536);
+}
+
+#[test]
+fn exact_bound_matches_brute_force_on_every_repetition7_syndrome() {
+    let code = StabilizerCode::repetition(7).unwrap();
+    let m = code.stabilizers().len();
+    let graph = DecoderGraph::from_css(&code, ErrorType::X).unwrap();
+    for mask in 0..(1u32 << m) {
+        let syn = syndrome_bits(mask, m);
+        let exact = brute_force_min_x_weight(&code, &syn) as f64;
+        let dual = graph.dual_lower_bound(&syn).unwrap();
+        assert_eq!(dual, exact, "syndrome {syn:?}");
+    }
+}
+
+#[test]
+fn exact_bound_matches_small_weight_toric_syndromes() {
+    let code = toric();
+    let n = code.n();
+    let graph = DecoderGraph::from_css(&code, ErrorType::X).unwrap();
+    // Enumerate all X errors of weight <= 3 (988 patterns on 18 qubits); for
+    // a syndrome produced by weight <= 3 the minimum weight is <= 3.
+    let mut patterns: Vec<(Vec<bool>, usize)> = Vec::new();
+    let err = PauliString::identity(n);
+    patterns.push((syndrome_of(&code, &err), 0));
+    for a in 0..n {
+        let mut e = PauliString::identity(n);
+        e.set_label(a, 'X').unwrap();
+        patterns.push((syndrome_of(&code, &e), 1));
+        for b in (a + 1)..n {
+            let mut e2 = e.clone();
+            e2.set_label(b, 'X').unwrap();
+            patterns.push((syndrome_of(&code, &e2), 2));
+            for c in (b + 1)..n {
+                let mut e3 = e2.clone();
+                e3.set_label(c, 'X').unwrap();
+                patterns.push((syndrome_of(&code, &e3), 3));
+            }
+        }
+    }
+    assert_eq!(patterns.len(), 988);
+    // Check a deterministic sample of 24 patterns.
+    for (idx, (syn, _)) in patterns.iter().enumerate().step_by(41) {
+        let min = patterns
+            .iter()
+            .filter(|(s, _)| s == syn)
+            .map(|(_, w)| *w)
+            .min()
+            .unwrap();
+        let dual = graph.dual_lower_bound(syn).unwrap();
+        assert_eq!(dual, min as f64, "pattern {idx}: {syn:?}");
+    }
+}
+
+#[test]
+fn large_defect_sets_fall_back_to_the_nearest_defect_dual() {
+    // 17 defects in six well-separated runs: five runs of three consecutive
+    // checks and one run of two. Each defect's nearest other defect is one
+    // edge away, so the nearest-defect dual assigns 0.5 per defect = 8.5.
+    // The exact T-join cost is larger, so this exercises the >16 fallback.
+    let code = StabilizerCode::repetition(47).unwrap();
+    let m = code.stabilizers().len();
+    assert_eq!(m, 46);
+    let mut syn = vec![false; m];
+    for start in [2usize, 10, 18, 26, 34, 44] {
+        for bit in syn.iter_mut().skip(start).take(3) {
+            *bit = true;
+        }
+    }
+    let defect_count = syn.iter().filter(|&&b| b).count();
+    assert_eq!(defect_count, 17);
+    assert!(defect_count > EXACT_DUAL_DEFECT_LIMIT);
+    let dec = repetition_decoder(&code, vec![1; code.n()]);
+    let (corr, cert) = dec.decode_certified(&syn, 250).unwrap();
+    cert.validate(250).unwrap();
+    cert.check_integrity(&syn, &corr).unwrap();
+    assert_eq!(from_q16_16(cert.dual_bound), 8.5);
+    assert!(corr.weight() >= 9, "greedy weight {}", corr.weight());
+    assert_eq!(from_q16_16(cert.primal_cost), corr.weight() as f64);
+    assert!(from_q16_16(cert.dual_bound) <= from_q16_16(cert.primal_cost));
+    assert_eq!(cert.status, STATUS_BOUNDED);
 }
 
 #[test]

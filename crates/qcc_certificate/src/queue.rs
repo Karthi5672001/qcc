@@ -76,9 +76,32 @@ fn p99(values: &[u32]) -> u32 {
     sorted[rank.clamp(1, sorted.len()) - 1]
 }
 
+/// Per-job outcome of the decode queue.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct JobOutcome {
+    /// Arrival cycle.
+    pub arrival: u64,
+    /// Wait before service starts (cycles).
+    pub wait: u32,
+    /// Arrival-to-completion latency (cycles).
+    pub latency: u32,
+    /// Whether the job's latency exceeds the configured deadline (always
+    /// `false` when the deadline is disabled).
+    pub missed_deadline: bool,
+}
+
 /// Simulate `service_cycles.len()` jobs arriving every `arrival_interval`
 /// cycles on `servers` parallel decoders.
 pub fn simulate_queue(service_cycles: &[u32], cfg: QueueConfig) -> QueueReport {
+    simulate_queue_jobs(service_cycles, cfg).1
+}
+
+/// Like [`simulate_queue`], but also returns the per-job outcomes (arrival,
+/// wait, latency, deadline miss) in job order.
+pub fn simulate_queue_jobs(
+    service_cycles: &[u32],
+    cfg: QueueConfig,
+) -> (Vec<JobOutcome>, QueueReport) {
     assert!(
         cfg.arrival_interval > 0,
         "arrival interval must be positive"
@@ -86,27 +109,31 @@ pub fn simulate_queue(service_cycles: &[u32], cfg: QueueConfig) -> QueueReport {
     assert!(cfg.servers > 0, "at least one decoder server is required");
     let n = service_cycles.len();
     if n == 0 {
-        return QueueReport {
-            jobs: 0,
-            arrival_interval: cfg.arrival_interval,
-            servers: cfg.servers,
-            stable: true,
-            makespan: 0,
-            max_backlog: 0,
-            mean_service: 0.0,
-            mean_wait: 0.0,
-            max_wait: 0,
-            p99_wait: 0,
-            mean_latency: 0.0,
-            p99_latency: 0,
-            missed_deadlines: 0,
-        };
+        return (
+            Vec::new(),
+            QueueReport {
+                jobs: 0,
+                arrival_interval: cfg.arrival_interval,
+                servers: cfg.servers,
+                stable: true,
+                makespan: 0,
+                max_backlog: 0,
+                mean_service: 0.0,
+                mean_wait: 0.0,
+                max_wait: 0,
+                p99_wait: 0,
+                mean_latency: 0.0,
+                p99_latency: 0,
+                missed_deadlines: 0,
+            },
+        );
     }
 
     let interval = u64::from(cfg.arrival_interval);
     let mut free = vec![0u64; cfg.servers];
     let mut waits: Vec<u32> = Vec::with_capacity(n);
     let mut latencies: Vec<u32> = Vec::with_capacity(n);
+    let mut outcomes: Vec<JobOutcome> = Vec::with_capacity(n);
     let mut events: Vec<(u64, i32)> = Vec::with_capacity(2 * n);
     let mut makespan = 0u64;
     let mut service_sum = 0u64;
@@ -125,8 +152,16 @@ pub fn simulate_queue(service_cycles: &[u32], cfg: QueueConfig) -> QueueReport {
         let finish = start + u64::from(service);
         free[server] = finish;
         makespan = makespan.max(finish);
-        waits.push((start - arrival) as u32);
-        latencies.push((finish - arrival) as u32);
+        let wait = (start - arrival) as u32;
+        let latency = (finish - arrival) as u32;
+        waits.push(wait);
+        latencies.push(latency);
+        outcomes.push(JobOutcome {
+            arrival,
+            wait,
+            latency,
+            missed_deadline: cfg.deadline_cycles != 0 && latency > cfg.deadline_cycles,
+        });
         events.push((finish, -1));
         events.push((arrival, 1));
     }
@@ -147,17 +182,10 @@ pub fn simulate_queue(service_cycles: &[u32], cfg: QueueConfig) -> QueueReport {
     let mean_wait = waits.iter().map(|&w| f64::from(w)).sum::<f64>() / n as f64;
     let mean_latency = latencies.iter().map(|&l| f64::from(l)).sum::<f64>() / n as f64;
     let max_wait = waits.iter().copied().max().unwrap_or(0);
-    let missed_deadlines = if cfg.deadline_cycles == 0 {
-        0
-    } else {
-        latencies
-            .iter()
-            .filter(|&&l| l > cfg.deadline_cycles)
-            .count()
-    };
+    let missed_deadlines = outcomes.iter().filter(|o| o.missed_deadline).count();
     let stable = mean_service < (cfg.servers as f64) * (cfg.arrival_interval as f64);
 
-    QueueReport {
+    let report = QueueReport {
         jobs: n,
         arrival_interval: cfg.arrival_interval,
         servers: cfg.servers,
@@ -171,5 +199,6 @@ pub fn simulate_queue(service_cycles: &[u32], cfg: QueueConfig) -> QueueReport {
         mean_latency,
         p99_latency: p99(&latencies),
         missed_deadlines,
-    }
+    };
+    (outcomes, report)
 }

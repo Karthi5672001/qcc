@@ -27,7 +27,9 @@ pub mod lookup;
 pub mod spacetime;
 
 pub use css_spacetime::{CssSpacetimeCorrection, CssSpacetimeDecoder};
-pub use graph::{DecoderGraph, ErrorType, GreedyMatchingDecoder, syndrome_for};
+pub use graph::{
+    DecoderGraph, EXACT_DUAL_DEFECT_LIMIT, ErrorType, GreedyMatchingDecoder, syndrome_for,
+};
 pub use lookup::LookupDecoder;
 pub use spacetime::{
     ClassWeight, ClassifiedSpacetimeCorrection, EXACT_CLASS_MATCH_LIMIT, EXACT_MATCH_LIMIT,

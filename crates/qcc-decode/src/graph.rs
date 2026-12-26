@@ -21,6 +21,11 @@ use qcc_qec::{PauliString, StabilizerCode};
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 
+/// Maximum number of defects for which `DecoderGraph::dual_lower_bound`
+/// computes the exact minimum-weight correction cost by T-join DP. Above
+/// this the cheap nearest-defect matching dual is used instead.
+pub const EXACT_DUAL_DEFECT_LIMIT: usize = 16;
+
 /// Which error type a graph decodes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ErrorType {
@@ -235,29 +240,81 @@ impl DecoderGraph {
         Ok(correction)
     }
 
-    /// A feasible dual lower bound on the minimum correction weight for
-    /// `syndrome`, in this graph's edge-cost units.
-    ///
-    /// The defect set is treated as the terminals of a minimum-weight
-    /// perfect matching in the shortest-path metric, where any defect may
-    /// instead match the boundary. The matching LP dual assigns each defect
-    /// `y_t >= 0` with `y_u + y_v <= d(u, v)` and `y_t <= d(t, boundary)`.
-    /// Choosing `y_t = min(0.5 * nearest_other_defect_distance,
-    /// boundary_distance)` is feasible, so `sum_t y_t` is a lower bound on
-    /// the minimum-weight correction cost (0 for a zero syndrome). The bound
-    /// is exact for one or two defects and can be loose for larger defect
-    /// sets; it is never larger than the true minimum.
-    pub fn dual_lower_bound(&self, syndrome: &[bool]) -> Result<f64, DecodeError> {
-        let boundary = self.num_checks;
-        let mut defects: Vec<usize> = Vec::new();
-        for (node, &sidx) in self.syndrome_index.iter().enumerate() {
-            if *syndrome.get(sidx).unwrap_or(&false) {
-                defects.push(node);
+    /// Single-source shortest-path distances in cost units to every node
+    /// (including the boundary at index `num_checks`).
+    fn distances_from(&self, start: usize) -> Vec<u64> {
+        let num_nodes = self.num_checks + 1;
+        let mut dist = vec![u64::MAX; num_nodes];
+        let mut heap = BinaryHeap::new();
+        dist[start] = 0;
+        heap.push(Reverse((0u64, start)));
+        while let Some(Reverse((d, node))) = heap.pop() {
+            if d > dist[node] {
+                continue;
+            }
+            for &(next, qubit) in &self.adjacency[node] {
+                let nd = d + u64::from(self.costs[qubit as usize]);
+                if nd < dist[next as usize] {
+                    dist[next as usize] = nd;
+                    heap.push(Reverse((nd, next as usize)));
+                }
             }
         }
-        if defects.is_empty() {
-            return Ok(0.0);
+        dist
+    }
+
+    /// Exact minimum-weight T-join cost for `defects` by subset DP over the
+    /// shortest-path metric (each defect pairs with another defect or with
+    /// the boundary). This is the exact minimum weight of any correction
+    /// consistent with the defect set, hence the tightest valid lower bound.
+    fn exact_min_weight(&self, defects: &[usize]) -> Result<u64, DecodeError> {
+        let k = defects.len();
+        let boundary = self.num_checks;
+        let mut pair = vec![vec![u64::MAX; k]; k];
+        let mut bnd = vec![u64::MAX; k];
+        for (i, &source) in defects.iter().enumerate() {
+            let dist = self.distances_from(source);
+            bnd[i] = dist[boundary];
+            for (j, &target) in defects.iter().enumerate() {
+                pair[i][j] = dist[target];
+            }
         }
+        let states = 1usize << k;
+        let mut dp = vec![u64::MAX; states];
+        dp[0] = 0;
+        for mask in 1..states {
+            let i = mask.trailing_zeros() as usize;
+            let rest = mask & !(1usize << i);
+            let mut best = u64::MAX;
+            if bnd[i] != u64::MAX && dp[rest] != u64::MAX {
+                best = bnd[i].saturating_add(dp[rest]);
+            }
+            let mut m = rest;
+            while m != 0 {
+                let j = m.trailing_zeros() as usize;
+                m &= m - 1;
+                let rest2 = rest & !(1usize << j);
+                if pair[i][j] != u64::MAX && dp[rest2] != u64::MAX {
+                    best = best.min(pair[i][j].saturating_add(dp[rest2]));
+                }
+            }
+            dp[mask] = best;
+        }
+        let best = dp[states - 1];
+        if best == u64::MAX {
+            return Err(DecodeError::InvalidCode(
+                "a defect is not connected to the boundary or another defect".to_string(),
+            ));
+        }
+        Ok(best)
+    }
+
+    /// Feasible nearest-defect dual for large defect sets: each defect `t`
+    /// gets `y_t = min(0.5 * nearest_other_defect_distance,
+    /// boundary_distance)`. Always a lower bound, cheap, and loose for more
+    /// than two defects.
+    fn nearest_defect_dual(&self, defects: &[usize]) -> Result<f64, DecodeError> {
+        let boundary = self.num_checks;
         let path_cost = |qubits: &[u32]| -> f64 {
             qubits
                 .iter()
@@ -265,7 +322,7 @@ impl DecoderGraph {
                 .sum()
         };
         let mut lower = 0.0f64;
-        for &t in &defects {
+        for &t in defects {
             // A code with no boundary edges (e.g. a torus) leaves the
             // boundary unreachable: it imposes no dual constraint (infinite
             // boundary distance).
@@ -291,6 +348,36 @@ impl DecoderGraph {
             lower += y;
         }
         Ok(lower)
+    }
+
+    /// A valid lower bound on the minimum correction weight for `syndrome`,
+    /// in this graph's edge-cost units.
+    ///
+    /// The defect set is treated as the terminals of a minimum-weight
+    /// perfect matching in the shortest-path metric, where any defect may
+    /// instead match the boundary. For at most [`EXACT_DUAL_DEFECT_LIMIT`]
+    /// defects the bound is the exact minimum-weight T-join cost, computed
+    /// by subset DP over the defect set: it equals the minimum weight of any
+    /// correction consistent with the syndrome (the tightest possible lower
+    /// bound). Above that limit the feasible nearest-defect matching dual is
+    /// used: `y_t = min(0.5 * nearest_other_defect_distance,
+    /// boundary_distance)`, so `sum_t y_t` is a lower bound on the minimum
+    /// correction cost (0 for a zero syndrome). Both are never larger than
+    /// the true minimum.
+    pub fn dual_lower_bound(&self, syndrome: &[bool]) -> Result<f64, DecodeError> {
+        let mut defects: Vec<usize> = Vec::new();
+        for (node, &sidx) in self.syndrome_index.iter().enumerate() {
+            if *syndrome.get(sidx).unwrap_or(&false) {
+                defects.push(node);
+            }
+        }
+        if defects.is_empty() {
+            return Ok(0.0);
+        }
+        if defects.len() <= EXACT_DUAL_DEFECT_LIMIT {
+            return Ok(self.exact_min_weight(&defects)? as f64);
+        }
+        self.nearest_defect_dual(&defects)
     }
 }
 
