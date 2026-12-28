@@ -1,0 +1,4 @@
+# Golden/printer fixture: the QASM printer emits LF; keep the checked-out
+# copy LF on Windows (core.autocrlf would otherwise break the exact-match
+# roundtrip test `golden_program_prints_exactly`).
+crates/qcc-parse/tests/golden/*.qasm text eol=lf
