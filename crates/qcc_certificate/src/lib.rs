@@ -62,4 +62,7 @@ pub use harness::{
 };
 pub use manifest::{CertManifest, ManifestDecodePoint, parse_manifest};
 pub use queue::{JobOutcome, QueueConfig, QueueReport, simulate_queue, simulate_queue_jobs};
-pub use spacetime::{SpacetimeCertifiedDecoder, flatten_detector_slices};
+pub use spacetime::{
+    CssCertifiedDecision, CssSpacetimeCertifiedDecoder, SpacetimeCertifiedDecoder,
+    flatten_detector_slices, spacetime_interval_record, spacetime_statistical_record,
+};

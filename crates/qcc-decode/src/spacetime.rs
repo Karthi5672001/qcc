@@ -34,6 +34,14 @@
 //! minimum-weight class decoder**, not an exact partition-function
 //! maximum-likelihood decoder: probabilities are approximated by the weight of
 //! the lightest matching in each class times the number of such matchings.
+//!
+//! [`SpacetimeDecoder::dual_lower_bound`] gives a valid lower bound on the
+//! total correction weight (data plus measurement edges) of any consistent
+//! spacetime matching: exact for at most [`EXACT_MATCH_LIMIT`] defects, the
+//! nearest-defect spacetime dual above. [`SpacetimeDecoder::exact_class_weights`]
+//! enumerates all edge-error configurations of a small detector graph to give
+//! exact repeated-round logical-class probabilities under an independent
+//! per-edge error model.
 
 use crate::DecodeError;
 use crate::graph::ErrorType;
@@ -51,6 +59,10 @@ pub const EXACT_CLASS_MATCH_LIMIT: usize = 12;
 
 /// Maximum number of logical qubits for class-aware DP (`2^k` classes).
 pub const MAX_CLASS_LOGICAL_QUBITS: usize = 6;
+
+/// Maximum number of edge-error variables for exact repeated-round class
+/// enumeration (`2^edges` independent data/measurement edge configurations).
+pub const MAX_EXACT_SPACETIME_EDGES: usize = 20;
 
 /// Edge traversed by a spacetime matching path.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -117,6 +129,43 @@ impl ClassifiedSpacetimeCorrection {
     /// rather than by a strict weight margin.
     pub fn is_weight_tied(&self) -> bool {
         self.second_weight == Some(self.best_weight)
+    }
+}
+
+/// Exact logical-class probabilities of a repeated-round detector syndrome
+/// under independent per-edge error probabilities. Produced by
+/// [`SpacetimeDecoder::exact_class_weights`] for small detector graphs; the
+/// weights are unnormalized (joint probabilities with the observed slices).
+#[derive(Clone, Debug, PartialEq)]
+pub struct SpacetimeClassDistribution {
+    /// Unnormalized probability per class id. Length is `2^(logical qubits)`.
+    pub class_weights: Vec<f64>,
+    /// Most probable logical class.
+    pub best_class: u32,
+    /// Runner-up class with positive probability, if any.
+    pub second_class: Option<u32>,
+    /// `ln(P_best / P_second)`, or infinity when there is no positive
+    /// runner-up.
+    pub margin: f64,
+    /// Total probability of the observed detector slices.
+    pub total: f64,
+    /// Number of edge-error variables enumerated.
+    pub edges: usize,
+}
+
+impl SpacetimeClassDistribution {
+    /// Conditional probability of `class` given the syndrome slices.
+    pub fn probability(&self, class: u32) -> f64 {
+        self.class_weights
+            .get(class as usize)
+            .copied()
+            .unwrap_or(0.0)
+            / self.total
+    }
+
+    /// Conditional class distribution (weights sum to one).
+    pub fn normalized_weights(&self) -> Vec<f64> {
+        self.class_weights.iter().map(|w| w / self.total).collect()
     }
 }
 
@@ -905,6 +954,283 @@ impl SpacetimeDecoder {
             best_count: best.count,
             second_count: second.map(|s| s.count),
             classes,
+        })
+    }
+
+    /// Total number of independent edge-error variables in the spacetime
+    /// detector graph: one data-edge variable per qubit and slice (slices
+    /// `0..=rounds`) plus one measurement-edge variable per check and noisy
+    /// round.
+    pub fn exact_edge_count(&self) -> usize {
+        self.num_data * (self.rounds + 1) + self.num_checks * self.rounds
+    }
+
+    /// A valid lower bound on the minimum total correction weight (data and
+    /// measurement edges) consistent with `detector_slices`, in edge-cost
+    /// units.
+    ///
+    /// For at most [`EXACT_MATCH_LIMIT`] defects the bound is the exact
+    /// minimum-weight spacetime T-join cost (subset DP over the defect set in
+    /// the spacetime shortest-path metric, with boundary matching). Above
+    /// that limit the feasible nearest-defect dual is used: each defect gets
+    /// `y_t = min(0.5 * nearest_other_defect_distance, boundary_distance)`.
+    /// The bound is never larger than the true minimum. Because the defect
+    /// graph includes timelike measurement-error edges, this is the
+    /// measurement-error-aware level-1 bound: corrections that diagnose
+    /// measurement flips are included in the minimisation.
+    pub fn dual_lower_bound(&self, detector_slices: &[Vec<bool>]) -> Result<f64, DecodeError> {
+        let defects = self.defect_list(detector_slices)?;
+        let k = defects.len();
+        if k == 0 {
+            return Ok(0.0);
+        }
+        if k <= EXACT_MATCH_LIMIT {
+            let mut pair = vec![vec![u64::MAX; k]; k];
+            let mut bnd = vec![u64::MAX; k];
+            for (i, &source) in defects.iter().enumerate() {
+                let (dist, _) = self.dijkstra(source);
+                bnd[i] = dist[self.boundary];
+                for (j, &target) in defects.iter().enumerate() {
+                    pair[i][j] = dist[target];
+                }
+            }
+            let states = 1usize << k;
+            let mut dp = vec![u64::MAX; states];
+            dp[0] = 0;
+            for mask in 1..states {
+                let i = mask.trailing_zeros() as usize;
+                let rest = mask & !(1usize << i);
+                let mut best = u64::MAX;
+                if bnd[i] != u64::MAX && dp[rest] != u64::MAX {
+                    best = bnd[i].saturating_add(dp[rest]);
+                }
+                let mut m = rest;
+                while m != 0 {
+                    let j = m.trailing_zeros() as usize;
+                    m &= m - 1;
+                    let rest2 = rest & !(1usize << j);
+                    if pair[i][j] != u64::MAX && dp[rest2] != u64::MAX {
+                        best = best.min(pair[i][j].saturating_add(dp[rest2]));
+                    }
+                }
+                dp[mask] = best;
+            }
+            if dp[states - 1] == u64::MAX {
+                return Err(DecodeError::InvalidCode(
+                    "a defect is not connected to the boundary or another defect".to_string(),
+                ));
+            }
+            return Ok(dp[states - 1] as f64);
+        }
+
+        // Nearest-defect dual for large defect sets.
+        let mut boundary_reachable = false;
+        let mut ys: Vec<(u64, u64)> = Vec::with_capacity(k);
+        for &t in &defects {
+            let (dist, _) = self.dijkstra(t);
+            let boundary_dist = dist[self.boundary];
+            if boundary_dist != u64::MAX {
+                boundary_reachable = true;
+            }
+            let nearest_other = defects
+                .iter()
+                .filter(|&&other| other != t)
+                .map(|&other| dist[other])
+                .filter(|&d| d != u64::MAX)
+                .min()
+                .unwrap_or(u64::MAX);
+            ys.push((boundary_dist, nearest_other));
+        }
+        if !boundary_reachable && k % 2 == 1 {
+            return Err(DecodeError::InvalidCode(
+                "odd number of defects on a code without boundary".to_string(),
+            ));
+        }
+        let mut lower = 0.0f64;
+        for (boundary_dist, nearest_other) in ys {
+            let y = match (boundary_dist, nearest_other) {
+                (u64::MAX, u64::MAX) => {
+                    return Err(DecodeError::InvalidCode(
+                        "a defect is not connected to the boundary or another defect".to_string(),
+                    ));
+                }
+                (boundary_dist, u64::MAX) => boundary_dist as f64,
+                (u64::MAX, nearest_other) => 0.5 * nearest_other as f64,
+                (boundary_dist, nearest_other) => {
+                    (0.5 * nearest_other as f64).min(boundary_dist as f64)
+                }
+            };
+            lower += y;
+        }
+        Ok(lower)
+    }
+
+    /// Exact logical-class probabilities of `detector_slices` under an
+    /// independent detector-graph error model, by enumerating all edge-error
+    /// configurations.
+    ///
+    /// Each data-qubit/slice edge is present independently with probability
+    /// `p_data` (an X error for [`ErrorType::X`], a Z error for
+    /// [`ErrorType::Z`]); each measurement edge (check, noisy round) is
+    /// present independently with probability `p_meas`. A configuration's
+    /// logical class is the XOR of the data classes of its data edges.
+    ///
+    /// This is a small-instance exact reference (the repeated-round analogue
+    /// of the code-capacity exact enumeration in `qcc-certificate`): it
+    /// requires at most [`MAX_EXACT_SPACETIME_EDGES`] edge variables and at
+    /// most [`MAX_CLASS_LOGICAL_QUBITS`] logical qubits. Weights are joint
+    /// probabilities with the observed slices; divide by `total` for the
+    /// conditional class distribution.
+    pub fn exact_class_weights(
+        &self,
+        detector_slices: &[Vec<bool>],
+        p_data: f64,
+        p_meas: f64,
+    ) -> Result<SpacetimeClassDistribution, DecodeError> {
+        if !(0.0..=1.0).contains(&p_data) || !(0.0..=1.0).contains(&p_meas) {
+            return Err(DecodeError::InvalidCode(
+                "edge probabilities must lie in [0, 1]".to_string(),
+            ));
+        }
+        if self.logical_qubits > MAX_CLASS_LOGICAL_QUBITS {
+            return Err(DecodeError::InvalidCode(format!(
+                "exact spacetime class enumeration supports at most {MAX_CLASS_LOGICAL_QUBITS} logical qubits, got {}",
+                self.logical_qubits
+            )));
+        }
+        let edges = self.exact_edge_count();
+        if edges > MAX_EXACT_SPACETIME_EDGES {
+            return Err(DecodeError::InvalidCode(format!(
+                "exact spacetime class enumeration supports at most {MAX_EXACT_SPACETIME_EDGES} edge variables, got {edges}"
+            )));
+        }
+        let defect_vertices = self.defect_list(detector_slices)?;
+        let mut target = vec![false; self.boundary];
+        for &v in &defect_vertices {
+            target[v] = true;
+        }
+
+        #[derive(Clone, Copy)]
+        struct EdgeOp {
+            a: Option<usize>,
+            b: Option<usize>,
+            class: u32,
+            is_data: bool,
+        }
+        let num_data_edges = self.num_data * (self.rounds + 1);
+        let num_meas_edges = self.num_checks * self.rounds;
+        let mut ops: Vec<EdgeOp> = Vec::with_capacity(edges);
+        for slice in 0..=self.rounds {
+            for q in 0..self.num_data {
+                let endpoints = &self.qubit_checks[q];
+                let (a, b) = match endpoints.len() {
+                    0 => (None, None),
+                    1 => (Some(slice * self.num_checks + endpoints[0]), None),
+                    _ => (
+                        Some(slice * self.num_checks + endpoints[0]),
+                        Some(slice * self.num_checks + endpoints[1]),
+                    ),
+                };
+                ops.push(EdgeOp {
+                    a,
+                    b,
+                    class: self.data_class[q],
+                    is_data: true,
+                });
+            }
+        }
+        for round in 0..self.rounds {
+            for check in 0..self.num_checks {
+                ops.push(EdgeOp {
+                    a: Some(round * self.num_checks + check),
+                    b: Some((round + 1) * self.num_checks + check),
+                    class: 0,
+                    is_data: false,
+                });
+            }
+        }
+        debug_assert_eq!(ops.len(), edges);
+
+        let num_classes = 1usize << self.logical_qubits;
+        let mut class_weights = vec![0.0f64; num_classes];
+        let mut total = 0.0f64;
+        let mut defect = vec![false; self.boundary];
+        let mut class = 0u32;
+        let mut k_data = 0usize;
+        let mut k_meas = 0usize;
+        let mut prev_gray = 0usize;
+        let states = 1usize << edges;
+        for i in 0..states {
+            let gray = i ^ (i >> 1);
+            if i > 0 {
+                let bit = (gray ^ prev_gray).trailing_zeros() as usize;
+                let op = ops[bit];
+                if let Some(v) = op.a {
+                    defect[v] ^= true;
+                }
+                if let Some(v) = op.b {
+                    defect[v] ^= true;
+                }
+                class ^= op.class;
+                let on = (gray >> bit) & 1 == 1;
+                if op.is_data {
+                    if on {
+                        k_data += 1;
+                    } else {
+                        k_data -= 1;
+                    }
+                } else if on {
+                    k_meas += 1;
+                } else {
+                    k_meas -= 1;
+                }
+            }
+            prev_gray = gray;
+            if defect == target {
+                let prob = p_data.powi(k_data as i32)
+                    * (1.0 - p_data).powi((num_data_edges - k_data) as i32)
+                    * p_meas.powi(k_meas as i32)
+                    * (1.0 - p_meas).powi((num_meas_edges - k_meas) as i32);
+                if prob > 0.0 {
+                    class_weights[class as usize] += prob;
+                    total += prob;
+                }
+            }
+        }
+
+        if total <= 0.0 {
+            return Err(DecodeError::InvalidCode(
+                "syndrome has zero probability under the edge model".to_string(),
+            ));
+        }
+        let mut best_class = 0u32;
+        let mut best = -1.0f64;
+        for (class, &weight) in class_weights.iter().enumerate() {
+            if weight > best {
+                best = weight;
+                best_class = class as u32;
+            }
+        }
+        let mut second: Option<(u32, f64)> = None;
+        for (class, &weight) in class_weights.iter().enumerate() {
+            if class as u32 == best_class || weight <= 0.0 {
+                continue;
+            }
+            if second.is_none_or(|(_, s)| weight > s) {
+                second = Some((class as u32, weight));
+            }
+        }
+        let (second_class, margin) = match second {
+            Some((c, w)) => (Some(c), (best / w).ln()),
+            None => (None, f64::INFINITY),
+        };
+        Ok(SpacetimeClassDistribution {
+            class_weights,
+            best_class,
+            second_class,
+            margin,
+            total,
+            edges,
         })
     }
 }

@@ -618,7 +618,7 @@ proxy, and measurement-error-aware level-1/3 records remain open.
   distances only: even distances are not strictly ordered between L=3 and
   L=4 because two-error failure paths depend on the loop geometry.
 * Release bench on the development host: repetition(5) r=4 plain 2 defects
-  ~0.83-0.99 us; certified 2 defects ~1.9-2.2 us; certified 4 defects
+  ~0.83-0.99 us; certified 2 defects ~1.9-2.2 us; certified 6 defects
   ~14-17 us; toric(4x4) 4-defect tie ~25-30 us. At a 1 GHz reference clock and
   1 us arrival interval, plain decoding is borderline stable while class-aware
   certified decoding is unstable and builds backlog. The class-aware decoder
@@ -696,3 +696,72 @@ pipeline checks, not hand-labelled; silent-logical rates are dominated by
 interface sweep events in the current pipeline, so the union bound is
 deliberately conservative. The budget is a union bound, not an independence
 model; do not present it as a calibrated joint probability.
+
+## D24. Measurement-error-aware certificates: spacetime level-1 bound, two-sector CSS pair, level-3 statistical records
+
+**Decision.**
+
+* **Spacetime level-1 bound**
+  (`qcc-decode::SpacetimeDecoder::dual_lower_bound` +
+  `qcc-certificate::SpacetimeCertifiedDecoder::decode_dual_certified`): the
+  spacetime detector graph includes timelike measurement-error edges, so the
+  minimum-weight spacetime T-join is the measurement-error-aware correction
+  weight. For at most `EXACT_MATCH_LIMIT` (16) defects the bound is the exact
+  minimum-weight spacetime T-join (subset DP over defect shortest-path
+  distances with boundary matching); above that the feasible nearest-defect
+  spacetime dual `y_t = min(0.5 * nearest_other_defect_distance,
+  boundary_distance)` is used (boundary distance is infinite on a code without
+  boundary; an odd defect count without boundary reachability is rejected).
+  `decode_dual_certified` wraps the plain minimum-weight `SpacetimeDecoder`
+  and emits a `LEVEL_DUAL` record: `primal_cost` = returned correction weight
+  (data plus measurement edges), `dual_bound` = lower bound, `gap = primal -
+  dual`, `OPTIMAL` iff gap zero and residual valid, `BOUNDED` otherwise,
+  `UNVERIFIED` on residual mismatch; `syndrome_crc` covers flattened slices and
+  `correction_crc` covers the total data correction.
+* **Two-sector CSS certificate** (`CssSpacetimeCertifiedDecoder`): wraps one
+  certified spacetime decoder per error type and returns
+  `CssCertifiedDecision { correction: CssSpacetimeCorrection, x_certificate,
+  z_certificate }`. A single 48-byte record cannot carry independent X and Z
+  class evidence, so the two-sector certificate is a pair of level-2 records
+  sharing `syndrome_crc` over the same flattened slices, each binding its own
+  sector's pure-X or pure-Z data correction through `correction_crc`; model
+  ids differ because the error type is hashed. `is_optimal()` and
+  `is_ambiguous()` combine both sectors. Requires a graphlike CSS code with
+  both check types (repetition stays single-sector).
+* **Exact repeated-round class distribution**
+  (`qcc-decode::SpacetimeDecoder::exact_class_weights`,
+  `MAX_EXACT_SPACETIME_EDGES = 20`): enumerates all `2^E` independent edge
+  configurations (one data-edge variable per qubit/slice with `p_data`, one
+  measurement-edge variable per check/noisy round with `p_meas`) in Gray-code
+  order, accumulating joint probabilities per logical class for a fixed
+  detector syndrome. Rejects more than 20 edge variables, more than 6 logical
+  qubits, probabilities outside `[0, 1]`, and zero-probability syndromes.
+  Returns `SpacetimeClassDistribution { class_weights, best_class,
+  second_class, margin, total, edges }` with `probability()` and
+  `normalized_weights()`. Verified against a direct 256-configuration
+  enumeration on repetition(3), one round.
+* **Level-3 statistical spacetime records** (`spacetime_interval_record`,
+  `spacetime_statistical_record`): samples Hoeffding class intervals from the
+  normalized exact distribution (or accepts any `IntervalCertificate`), and
+  builds a validated `LEVEL_RELIABILITY` record plus an `IntervalSideTable`
+  keyed by `parent_id`: confidence Q0.16, ESS, conservative
+  `ln(P_best / P_second)` margin lower bound, `BOUNDED` when the chosen class
+  is the separated best, `AMBIGUOUS` + `CLASS_AMBIGUOUS` otherwise,
+  `UNVERIFIED` on residual mismatch; `syndrome_crc` covers flattened slices
+  and `correction_crc` covers the total data correction.
+
+**Why.** Before D24 the spacetime wrappers produced only single-sector level-2
+class records: there was no measurement-error-aware optimality bound, no
+two-sector certificate under depolarising noise and no statistical
+reliability statement over repeated rounds. Levels 1, 2 and 3 now each have a
+repeated-round, measurement-error-aware producer, using the same exact
+small-instance oracle strategy as code capacity: an exact repeated-round
+class distribution for tiny instances calibrates the sampled intervals and
+class-aware decisions.
+
+**Obligations.** Keep the edge-count and logical-qubit caps explicit;
+`exact_class_weights` is exponential and is a reference oracle, not a scalable
+estimator. Scalable repeated-round level-3 estimates need a sampling or
+importance-sampling scheme (not implemented). The two-sector certificate is a
+pair of 48-byte records, not a new combined record format; any combined
+format needs a schema/version decision.

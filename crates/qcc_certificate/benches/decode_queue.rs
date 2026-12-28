@@ -114,7 +114,9 @@ fn main() {
     // slice 3.
     let rep = StabilizerCode::repetition(5).unwrap();
     let rep_slices_2 = slices_from_errors(&rep, 4, &[(1, 0), (3, 4)]);
-    let rep_slices_4 = slices_from_errors(&rep, 4, &[(0, 1), (1, 2), (2, 3)]);
+    // Three weight-1 errors on adjacent qubits in slices 0, 1, 2 give two
+    // defects per error: six defects in total.
+    let rep_slices_6 = slices_from_errors(&rep, 4, &[(0, 1), (1, 2), (2, 3)]);
     let plain = SpacetimeDecoder::new(&rep, ErrorType::X, 4).unwrap();
     let certified = SpacetimeCertifiedDecoder::new(&rep, ErrorType::X, 4, &[1; 5], 1, 1).unwrap();
 
@@ -128,10 +130,10 @@ fn main() {
     });
     summarize("repetition(5) r=4 certified 2 defects", &cert2_ns, 30);
 
-    let cert4_ns = sample_service_ns(200, 30, || {
-        black_box(certified.decode_certified(&rep_slices_4, 250).unwrap());
+    let cert6_ns = sample_service_ns(200, 30, || {
+        black_box(certified.decode_certified(&rep_slices_6, 250).unwrap());
     });
-    summarize("repetition(5) r=4 certified 4 defects", &cert4_ns, 30);
+    summarize("repetition(5) r=4 certified 6 defects", &cert6_ns, 30);
 
     // Toric(4x4), 1 round, the degenerate 4-error syndrome whose class 1
     // has five minimum-weight matchings and class 0 only one.

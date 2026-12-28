@@ -29,7 +29,7 @@ use crate::certificate::{
 use qcc_decode::{Decoder, DecoderGraph, ErrorType, syndrome_of};
 use qcc_qec::{PauliString, StabilizerCode};
 
-fn q16_floor(x: f64) -> i32 {
+pub(crate) fn q16_floor(x: f64) -> i32 {
     if x.is_nan() {
         return 0;
     }
@@ -43,7 +43,7 @@ fn q16_floor(x: f64) -> i32 {
     }
 }
 
-fn q16_ceil(x: f64) -> i32 {
+pub(crate) fn q16_ceil(x: f64) -> i32 {
     if x.is_nan() {
         return 0;
     }

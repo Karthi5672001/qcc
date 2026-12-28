@@ -384,3 +384,204 @@ fn class_aware_toric_monte_carlo_reduces_logical_failures() {
         "class-aware multiplicity tie-breaking should reduce logical failures: {class_failures} vs {plain_failures}"
     );
 }
+
+#[test]
+fn spacetime_dual_bound_is_exact_for_small_defect_sets() {
+    let code = StabilizerCode::repetition(5).unwrap();
+    let m = code.stabilizers().len();
+    let rounds = 3usize;
+    let dec = SpacetimeDecoder::new(&code, ErrorType::X, rounds).unwrap();
+    type ErrorCase = (Vec<(usize, usize)>, Vec<(usize, usize)>);
+    let cases: Vec<ErrorCase> = vec![
+        (vec![], vec![]),
+        (vec![(0, 0)], vec![]),
+        (vec![(1, 2)], vec![]),
+        (vec![(0, 0), (2, 4)], vec![]),
+        (vec![], vec![(1, 0)]),
+        (vec![(1, 1)], vec![(2, 3)]),
+        (vec![(0, 1), (3, 2)], vec![(1, 0), (2, 3)]),
+    ];
+    for (data, meas) in cases {
+        let mut slices = empty_slices(rounds + 1, m);
+        for (r, slice) in slices.iter_mut().enumerate() {
+            let qubits: Vec<usize> = data
+                .iter()
+                .filter(|&&(s, _)| s == r)
+                .map(|&(_, q)| q)
+                .collect();
+            if !qubits.is_empty() {
+                *slice = syndrome_of(&code, &x_error_on(code.n(), &qubits));
+            }
+        }
+        for &(round, check) in &meas {
+            slices[round][check] ^= true;
+            slices[round + 1][check] ^= true;
+        }
+        let plain = dec.decode_detectors(&slices).unwrap();
+        let bound = dec.dual_lower_bound(&slices).unwrap();
+        assert_eq!(
+            bound, plain.weight as f64,
+            "exact spacetime bound should equal the DP weight for data={data:?} meas={meas:?}"
+        );
+        assert!(bound <= plain.weight as f64);
+        assert!(dec.residuals_match(&plain, &slices));
+    }
+    // Malformed inputs are rejected the same way as decoding.
+    assert!(dec.dual_lower_bound(&empty_slices(2, m)).is_err());
+    assert!(dec.dual_lower_bound(&empty_slices(rounds + 1, 1)).is_err());
+}
+
+#[test]
+fn spacetime_dual_bound_large_defect_sets_use_nearest_defect_fallback() {
+    let code = StabilizerCode::repetition(19).unwrap();
+    let m = code.stabilizers().len();
+    assert_eq!(m, 18);
+    let dec = SpacetimeDecoder::new(&code, ErrorType::X, 1).unwrap();
+    let mut slices = empty_slices(2, m);
+    slices[0] = vec![true; m]; // 18 defects > EXACT_MATCH_LIMIT (16)
+    let bound = dec.dual_lower_bound(&slices).unwrap();
+    let plain = dec.decode_detectors(&slices).unwrap();
+    // Every defect has a nearest other defect one edge away, so each gets
+    // y = 0.5: bound = 9.0.
+    assert_eq!(bound, 9.0);
+    assert!(
+        bound <= plain.weight as f64,
+        "bound {bound} vs weight {}",
+        plain.weight
+    );
+}
+
+#[test]
+fn exact_spacetime_class_weights_match_direct_enumeration() {
+    // repetition(3), 1 noisy round: 6 data-edge variables + 2 measurement
+    // variables; 256 configurations can be enumerated directly in the test.
+    let code = StabilizerCode::repetition(3).unwrap();
+    let dec = SpacetimeDecoder::new(&code, ErrorType::X, 1).unwrap();
+    assert_eq!(dec.exact_edge_count(), 8);
+    let p_data = 0.07f64;
+    let p_meas = 0.04f64;
+    let target = vec![vec![true, false], vec![false, false]];
+
+    let mut expected = [0.0f64; 2];
+    let mut expected_total = 0.0;
+    for mask in 0..(1u32 << 8) {
+        let mut k_data = 0u32;
+        let mut k_meas = 0u32;
+        let mut slice_bits = [[false; 2]; 2];
+        let mut parity = [false; 3];
+        for (slice, bits) in slice_bits.iter_mut().enumerate() {
+            for (q, p) in parity.iter_mut().enumerate() {
+                let bit = slice * 3 + q;
+                if (mask >> bit) & 1 == 1 {
+                    k_data += 1;
+                    *p ^= true;
+                    // repetition(3): q0 touches check 0; q1 touches 0 and 1;
+                    // q2 touches check 1.
+                    match q {
+                        0 => bits[0] ^= true,
+                        1 => {
+                            bits[0] ^= true;
+                            bits[1] ^= true;
+                        }
+                        _ => bits[1] ^= true,
+                    }
+                }
+            }
+        }
+        for check in 0..2usize {
+            let bit = 6 + check;
+            if (mask >> bit) & 1 == 1 {
+                k_meas += 1;
+                slice_bits[0][check] ^= true;
+                slice_bits[1][check] ^= true;
+            }
+        }
+        if slice_bits[0] != [true, false] || slice_bits[1] != [false, false] {
+            continue;
+        }
+        let qubits: Vec<usize> = (0..3).filter(|&q| parity[q]).collect();
+        let class = x_correction_class(&code, &x_error_on(3, &qubits));
+        let prob = p_data.powi(k_data as i32)
+            * (1.0 - p_data).powi((6 - k_data) as i32)
+            * p_meas.powi(k_meas as i32)
+            * (1.0 - p_meas).powi((2 - k_meas) as i32);
+        expected[class as usize] += prob;
+        expected_total += prob;
+    }
+
+    let dist = dec.exact_class_weights(&target, p_data, p_meas).unwrap();
+    assert_eq!(dist.edges, 8);
+    assert_eq!(dist.class_weights.len(), 2);
+    assert!((dist.total - expected_total).abs() < 1e-12);
+    for class in 0..2usize {
+        assert!(
+            (dist.class_weights[class] - expected[class]).abs() < 1e-12,
+            "class {class}: {} vs {}",
+            dist.class_weights[class],
+            expected[class]
+        );
+    }
+    let normalized = dist.normalized_weights();
+    assert!((normalized.iter().sum::<f64>() - 1.0).abs() < 1e-12);
+    assert_eq!(dist.best_class, 1, "single X on q0 class dominates");
+    assert!((dist.probability(0) + dist.probability(1) - 1.0).abs() < 1e-12);
+}
+
+#[test]
+fn exact_spacetime_class_weights_data_and_measurement_examples() {
+    let code = StabilizerCode::repetition(3).unwrap();
+    let rounds = 2usize;
+    let dec = SpacetimeDecoder::new(&code, ErrorType::X, rounds).unwrap();
+    assert_eq!(dec.exact_edge_count(), 13);
+    let p_data = 0.05f64;
+    let p_meas = 0.03f64;
+
+    // X on q0 at slice 1: two single-error paths put it in class 1.
+    let mut slices = empty_slices(rounds + 1, code.stabilizers().len());
+    slices[1][0] = true;
+    let dist = dec.exact_class_weights(&slices, p_data, p_meas).unwrap();
+    assert_eq!(dist.best_class, 1);
+    assert_eq!(dist.second_class, Some(0));
+    assert!(dist.margin > 0.0);
+    assert!(dist.probability(1) > dist.probability(0));
+    let single_error_prob = p_data * (1.0 - p_data).powi(8) * (1.0 - p_meas).powi(4);
+    assert!(dist.class_weights[1] >= single_error_prob - 1e-15);
+    let classified = dec.decode_classified(&slices).unwrap();
+    assert_eq!(classified.best_class, dist.best_class);
+
+    // Measurement flip on check 0 at round 1: detectors in slices 1 and 2.
+    let mut slices = empty_slices(rounds + 1, code.stabilizers().len());
+    slices[1][0] = true;
+    slices[2][0] = true;
+    let dist = dec.exact_class_weights(&slices, p_data, p_meas).unwrap();
+    assert_eq!(dist.best_class, 0);
+    assert!(dist.probability(0) > 0.5);
+    let classified = dec.decode_classified(&slices).unwrap();
+    assert_eq!(classified.best_class, 0);
+}
+
+#[test]
+fn exact_spacetime_class_weights_reject_bad_inputs_and_caps() {
+    let code = StabilizerCode::repetition(3).unwrap();
+    let m = code.stabilizers().len();
+    let dec2 = SpacetimeDecoder::new(&code, ErrorType::X, 2).unwrap();
+    let slices = empty_slices(3, m);
+    assert!(dec2.exact_class_weights(&slices, 1.5, 0.5).is_err());
+    assert!(dec2.exact_class_weights(&slices, 0.5, -0.1).is_err());
+    assert!(
+        dec2.exact_class_weights(&empty_slices(2, m), 0.1, 0.1)
+            .is_err()
+    );
+    // Zero error probability with a non-zero syndrome has total probability 0.
+    let mut non_zero = empty_slices(3, m);
+    non_zero[0][0] = true;
+    assert!(dec2.exact_class_weights(&non_zero, 0.0, 0.0).is_err());
+
+    // repetition(3) with 4 rounds: 3*5 + 2*4 = 23 edge variables > cap 20.
+    let dec4 = SpacetimeDecoder::new(&code, ErrorType::X, 4).unwrap();
+    assert_eq!(dec4.exact_edge_count(), 23);
+    let err = dec4
+        .exact_class_weights(&empty_slices(5, m), 0.1, 0.1)
+        .unwrap_err();
+    assert!(err.to_string().contains("at most 20 edge variables"));
+}

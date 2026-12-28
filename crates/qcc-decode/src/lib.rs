@@ -33,7 +33,8 @@ pub use graph::{
 pub use lookup::LookupDecoder;
 pub use spacetime::{
     ClassWeight, ClassifiedSpacetimeCorrection, EXACT_CLASS_MATCH_LIMIT, EXACT_MATCH_LIMIT,
-    MAX_CLASS_LOGICAL_QUBITS, SpacetimeCorrection, SpacetimeDecoder,
+    MAX_CLASS_LOGICAL_QUBITS, MAX_EXACT_SPACETIME_EDGES, SpacetimeClassDistribution,
+    SpacetimeCorrection, SpacetimeDecoder,
 };
 
 use qcc_qec::{PauliString, StabilizerCode};
