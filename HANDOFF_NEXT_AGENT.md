@@ -1,8 +1,8 @@
 # qcc — Handoff for the Next Agent (Windows)
 
-*Written 2026-12-27. Repo: `/Users/karthi/qcc` (on the original machine), GitHub `git@github.com:Karthi5672001/qcc.git`, branch `main`.*
+*Written 2026-12-27; updated 2026-12-28 for Phase D. Repo: `/Users/karthi/qcc` (on the original machine), GitHub `git@github.com:Karthi5672001/qcc.git`, branch `main`.*
 
-**Current state:** `main` at commit `18fc684` (Phase B), **388 tests pass**, CI green, working tree clean. Check `git log --oneline -6` and `git status` first — another session has touched this repo before this one, so fetch before pushing.
+**Current state:** `main` at commit `1e19ed5` (Phase D) plus this handoff refresh, **399 tests pass**, working tree clean, CI runs on every push (`fmt`, `clippy -D warnings`, both test commands). Check `git log --oneline -8` and `git status` first — another session has touched this repo before this one, so fetch before pushing.
 
 **What this file is:** everything a new agent (especially one working on Windows) needs to (a) verify and continue the qcc work, (b) understand the whole compiler and its QEC/certificate stack, and (c) know which claims are proved, statistical, empirical, or modelled.
 
@@ -52,7 +52,7 @@ CI (`.github/workflows/ci.yml`): `ubuntu-latest`, toolchain `1.101.0` + `rustfmt
 
 ## 2. What was done in this session
 
-Starting point was commit `69b5f22` (354 tests). Four checkpoints, each with docs, tests, CI green, and an annotated tag:
+Starting point was commit `69b5f22` (354 tests). Five checkpoints, each with docs, tests, CI green, and an annotated tag:
 
 | Checkpoint | Commit | Tag | Tests |
 |---|---|---|---|
@@ -60,6 +60,7 @@ Starting point was commit `69b5f22` (354 tests). Four checkpoints, each with doc
 | Phase A — class-aware spacetime decoding + certificates | `bdda69d` | `phase-a-2026-12-26` | 364 |
 | Phase C — realistic noise, CSS X/Z decoding, scaling, measured latency | `abec332` | `phase-c-2026-12-26` | 375 |
 | Phase B — tighter level-1 bound, level-3 side table, fault campaign, budget | `18fc684` | `phase-b-2026-12-26` | 388 |
+| Phase D — measurement-error-aware certificates | `1e19ed5` | `phase-d-2026-12-28` | 399 |
 
 ### Cleanup (`ed2f42e`)
 - `README_rewrite.md` (untracked short draft) was adopted as `README.md` and updated for the pinned toolchain, decode points, certificate levels, spacetime decoder, queue, CLI flags, and current limitations; the draft was deleted.
@@ -87,7 +88,7 @@ Starting point was commit `69b5f22` (354 tests). Four checkpoints, each with doc
   - Toric code-capacity depolarising data noise (`p=0.03`, 1000 trials, seeds 503/505/507, 0 skipped): L=3 (18 qubits) 15, L=5 (50) 2, L=7 (98) 0 failures. Odd distances only — L=4 can exceed L=3 at this p because two-error failure paths depend on loop geometry.
 - Measured latency: `crates/qcc_certificate/benches/decode_queue.rs` (release) times batches of real decodes, converts ns to cycles at an assumed 1 GHz reference clock, and feeds `simulate_queue`. `tests/measured_latency.rs` does the same in CI with structural assertions only (no timing thresholds, so it cannot flake). Release numbers on the development Apple Silicon host (run-to-run jitter; re-measure on Windows):
   - repetition(5) r=4 plain 2 defects: best ~0.83 µs, median ~0.86–0.94 µs, mean ~0.98–0.99 µs.
-  - certified 2 defects: ~1.9–2.2 µs; certified 4 defects: ~14–17 µs; toric(4×4) 4-defect tie: ~25–30 µs.
+  - certified 2 defects: ~1.9–2.2 µs; certified 6 defects: ~14–17 µs; toric(4×4) 4-defect tie: ~25–30 µs.
   - At 1 GHz reference and 1000-cycle (1 µs) arrival interval: plain is borderline stable (mean ~990 cycles); class-aware certified is unstable and builds backlog. These are host wall-clock numbers including unoptimised allocations, not hardware cycles.
 
 ### Phase B — exact small-instance level-1 bound, level-3 side table, fault campaign, composed budget (`18fc684`)
@@ -97,7 +98,18 @@ Starting point was commit `69b5f22` (354 tests). Four checkpoints, each with doc
 - `qcc-certificate` (`src/queue.rs`): refactored so `simulate_queue_jobs(service_cycles, cfg)` returns per-job `JobOutcome { arrival, wait, latency, missed_deadline }` plus `QueueReport`; `simulate_queue` wraps it unchanged.
 - `qcc-certificate` (`src/budget.rs`): `compose_failure_budget(logical_risk, Option<&FaultSummary>, &QueueReport) -> FailureBudget { logical_risk, fault_rate_upper, timeout_rate, total }`. `fault_rate_upper` = Wilson 95% upper bound of `silent_logical / total` (0 if no events); `timeout_rate` = `missed_deadlines / jobs` (0 if empty); terms clamped to `[0,1]`, NaN → 0; `total` = clamped sum (conservative union bound). `FailureBudget::meets_target(t)`.
 
-Docs written for these phases: `docs/decisions.md` **D21** (class-aware spacetime + certificates), **D22** (circuit-level noise, CSS Z decoding, scaling, measured latency), **D23** (Phase B). `README.md`, `docs/ARCHITECTURE.md`, `crates/qcc_certificate/HANDOFF.md` updated accordingly.
+### Phase D — measurement-error-aware certificates (`1e19ed5`)
+- `qcc-decode` (`src/spacetime.rs`):
+  - `SpacetimeDecoder::dual_lower_bound(detector_slices)`: valid lower bound on total correction weight (data + timelike measurement edges) in the spacetime graph. Exact minimum-weight spacetime T-join by subset DP for ≤16 defects; feasible nearest-defect spacetime dual `y_t = min(0.5 × nearest_other_defect_distance, boundary_distance)` above (handles codes without boundary; rejects odd defect counts when no boundary is reachable). Verified equal to the exact DP weight on repetition(5) cases (including data + measurement errors); 18-defect repetition(19) fallback gives 9.0.
+  - `SpacetimeDecoder::exact_class_weights(detector_slices, p_data, p_meas)`: exact repeated-round logical-class distribution for small detector graphs by Gray-code enumeration of all `2^E` independent edge configurations (one data edge per qubit/slice at `p_data`, one measurement edge per check/noisy round at `p_meas`). Caps: `MAX_EXACT_SPACETIME_EDGES = 20` edge variables, `MAX_CLASS_LOGICAL_QUBITS = 6`; rejects out-of-range probabilities and zero-probability syndromes. Returns `SpacetimeClassDistribution { class_weights, best_class, second_class, margin, total, edges }` with `probability()` and `normalized_weights()`. Verified against a direct 256-configuration enumeration of repetition(3), one round; repetition(3) with 4 rounds (23 edges) is rejected by the cap.
+- `qcc-certificate` (`src/spacetime.rs`, `src/dual.rs` q16 helpers now `pub(crate)`):
+  - `SpacetimeCertifiedDecoder::decode_dual_certified(slices, deadline) -> (SpacetimeCorrection, Certificate)`: `LEVEL_DUAL` record for the plain minimum-weight spacetime decoder — `primal_cost` = data + measurement edge weight, `dual_bound` from `dual_lower_bound`, `gap`, `OPTIMAL`/`BOUNDED`/`UNVERIFIED`, `syndrome_crc` over flattened slices, `correction_crc` over total data correction.
+  - `CssSpacetimeCertifiedDecoder::new(code, rounds, data_costs, meas_cost, decoder_id)` and `decode_certified(...) -> CssCertifiedDecision { correction: CssSpacetimeCorrection, x_certificate, z_certificate }`: two-sector CSS certificate as a pair of level-2 records sharing `syndrome_crc` over the same flattened slices, each binding its own sector's pure-X or pure-Z data correction (`model_id` differs by sector because error type is hashed). `is_optimal()` / `is_ambiguous()` combine sectors. Rejects repetition codes (no Z sector). Tested on Shor X/Z/Y errors and both-sector measurement flips, plus toric tie ambiguity in the X sector only.
+  - `spacetime_interval_record(decoder, slices, intervals, chosen_class, correction, model_id, parent_id, deadline) -> (Certificate, IntervalSideTable)` and `spacetime_statistical_record(..., distribution, samples, alpha, ..., rng)`: `LEVEL_RELIABILITY` record + per-class side table for repeated-round decisions. Confidence Q0.16, ESS, conservative `ln(P_best/P_second)` lower-bound margin, `BOUNDED` if chosen class is the separated best, `AMBIGUOUS` + `CLASS_AMBIGUOUS` otherwise, `UNVERIFIED` on residual mismatch; `syndrome_crc` over flattened slices, `correction_crc` over total data correction. Invalid `samples == 0` / `alpha` outside `(0,1)` are rejected, not panicked on.
+- Bench label fix: the repetition(5) certified workload previously labelled “4 defects” actually has 6 defects (three weight-1 errors on adjacent qubits in slices 0–2 → 2 + 2 + 2); bench and docs now say “6 defects”.
+- Tests added: 5 in `qcc-decode/tests/spacetime.rs` (dual exactness, large-defect fallback, direct-enumeration oracle, data/measurement examples, cap/input rejection) and 6 in `qcc-certificate/tests/spacetime_measurement_certificates.rs` (spacetime dual optimal/fallback, CSS certificate pair on Shor/toric, level-3 record from exact distribution, coverage).
+
+Docs written for these phases: `docs/decisions.md` **D21** (class-aware spacetime + certificates), **D22** (circuit-level noise, CSS Z decoding, scaling, measured latency), **D23** (Phase B), **D24** (Phase D: measurement-error-aware certificates). `README.md`, `docs/ARCHITECTURE.md`, `crates/qcc_certificate/HANDOFF.md` updated accordingly.
 
 ---
 
@@ -198,15 +210,15 @@ LogicalCircuit -> lower() -> physical Circuit -> inject noise
 - `LookupDecoder::from_code`: exact minimum-weight lookup table for small codes, deterministic tie-breaking, zero syndrome → identity.
 - `DecoderGraph` (one error type: pure-Z checks detect X errors, pure-X checks detect Z errors; ≥3 checks per qubit → hyperedge rejection): `from_css`, `from_css_weighted`, `decode_type`, `dual_lower_bound` (exact T-join subset DP for ≤16 defects, nearest-defect dual above).
 - `GreedyMatchingDecoder`: deterministic Dijkstra nearest-defect greedy matcher, X and Z graphs, correction satisfies syndrome by construction, rejects hyperedges. Full `Decoder::decode` handles both error types.
-- `SpacetimeDecoder`: repeated-round detector-graph decoder. Detector slices `0..=rounds` (noisy rounds + final perfect syndrome); spacelike edges = data errors (each slice), timelike edges = measurement errors between slices; per-qubit data costs + measurement cost; `decode_detectors` exact min-weight matching DP ≤16 defects, greedy fallback; returns `SpacetimeCorrection { data, data_by_slice, measurement_flips, detectors, weight }`; `residuals_match`; `decode_classified` (Phase A) as above.
+- `SpacetimeDecoder`: repeated-round detector-graph decoder. Detector slices `0..=rounds` (noisy rounds + final perfect syndrome); spacelike edges = data errors (each slice), timelike edges = measurement errors between slices; per-qubit data costs + measurement cost; `decode_detectors` exact min-weight matching DP ≤16 defects, greedy fallback; returns `SpacetimeCorrection { data, data_by_slice, measurement_flips, detectors, weight }`; `residuals_match`; `decode_classified` (Phase A) as above; `dual_lower_bound` (measurement-error-aware level-1 bound: exact spacetime T-join ≤16 defects, nearest-defect dual above); `exact_class_weights` (Phase D exact per-edge repeated-round class distribution, ≤20 edges / ≤6 logical qubits).
 - `CssSpacetimeDecoder`: combined X and Z sectors, `with_costs`, `decode_detectors`, `residuals_match`, `CssSpacetimeCorrection { correction, x, z, weight(), detectors() }`.
 
 ### 3.12 Certificates and decode points (`qcc_certificate`)
 
 - **48-byte `Certificate`** record (little-endian, explicit field serialization, layout asserted; never `transmute`): `version, level, status, decoder_id, flags, latency_cycles, block_id, round_id, primal_cost, dual_bound, class_margin, confidence, ess, model_id, syndrome_crc, correction_crc, parent_id`. Levels `LEVEL_RESIDUAL=0`, `LEVEL_DUAL=1`, `LEVEL_CLASS=2`, `LEVEL_RELIABILITY=3`, `LEVEL_FAULT=4`; statuses `UNVERIFIED, OK, OPTIMAL, BOUNDED, AMBIGUOUS, TIMEOUT, FAULT`; 11 flags (`RESIDUAL_OK, DUAL_FEASIBLE, GAP_SATURATED, CLASS_AMBIGUOUS, DEADLINE_MISS, ESCALATED, STALE_INPUT, CHECKSUM_FAIL, FAULT_DETECTED, FAULT_SILENT, MODEL_MISMATCH`). `validate(deadline)` invariants (version/level/status/flags, `primal >= dual` unless saturated/faulted, `OPTIMAL` implies zero gap + residual flag, confidence only level≥3, latency ≤ deadline unless TIMEOUT); `check_integrity` CRC-32 over syndrome and correction; `q16_16`/`from_q16_16`/`q0_16`/`from_q0_16`; `crc32`, `syndrome_crc`, `correction_crc`. **The certificate never changes the correction.**
 - **Level 2 exact** (`exact.rs`): `PauliChannel { p_x, p_y, p_z }` i.i.d. per qubit, `validate`, `model_id`; `logical_class(code, error)` (bit `2j` = anticommutes with logical Z_j = X class, bit `2j+1` = logical X_j); `exact_class_weights(code, syndrome, channel) -> ExactSummary { class_weights, best_class, second_class, margin, total }` enumerating all `4^n` Paulis for `n ≤ MAX_EXACT_QUBITS = 9`; `CertifiedDecoder<D>` wraps any `Decoder`, returns `(correction, LEVEL_CLASS certificate)`, `OPTIMAL` if correction class is exact ML class else `AMBIGUOUS` + `CLASS_AMBIGUOUS`; costs are `-ln` class probabilities.
-- **Level 1** (`dual.rs`): `DualCertifiedDecoder<D>::new(code, error_type, costs, inner, decoder_id)`, `decode_certified(syndrome, deadline)` → `(correction, LEVEL_DUAL certificate)`; costs weight units; `primal_cost` = correction weight, `dual_bound` = exact min weight ≤16 defects else nearest-defect dual, `gap = primal - dual`; `OPTIMAL` iff gap 0 and residual valid, else `BOUNDED`; `model_id` CRC of error type + costs.
-- **Level 2 spacetime** (`spacetime.rs`): `SpacetimeCertifiedDecoder` as described above.
+- **Level 1** (`dual.rs`): `DualCertifiedDecoder<D>::new(code, error_type, costs, inner, decoder_id)`, `decode_certified(syndrome, deadline)` → `(correction, LEVEL_DUAL certificate)`; costs weight units; `primal_cost` = correction weight, `dual_bound` = exact min weight ≤16 defects else nearest-defect dual, `gap = primal - dual`; `OPTIMAL` iff gap 0 and residual valid, else `BOUNDED`; `model_id` CRC of error type + costs. Spacetime version: `SpacetimeCertifiedDecoder::decode_dual_certified` (data + measurement edge weights, exact spacetime T-join ≤16 defects).
+- **Level 2 spacetime** (`spacetime.rs`): `SpacetimeCertifiedDecoder` (`decode_certified`, class-aware) and `CssSpacetimeCertifiedDecoder` (`decode_certified`, two-sector CSS certificate pair + combined correction; `CssCertifiedDecision::{is_optimal, is_ambiguous}`). Level 3 repeated-round: `spacetime_interval_record` and `spacetime_statistical_record` (Hoeffding intervals from `SpacetimeClassDistribution` → `LEVEL_RELIABILITY` record + `IntervalSideTable` keyed by `parent_id`).
 - **Level 3 statistical + side table** (`harness.rs`): `IntervalCertificate { intervals, confidence, ess }` with `covers`, `best_class`, `margin_lower_bound`, `to_certificate`; `sampled_interval_certificate(weights, samples, alpha, rng)` (Hoeffding); `coverage_experiment`; `interval_certificate_record(code, intervals, chosen_class, syndrome, correction, model_id, deadline)` → `LEVEL_RELIABILITY` record (`BOUNDED` when chosen class is separated best, `AMBIGUOUS` + `CLASS_AMBIGUOUS` otherwise, `UNVERIFIED` on residual mismatch); `IntervalSideTable` + `interval_certificate_record_with_table` (keyed by `parent_id`); `record_fault_sweep` (flip bit 0 of each record byte, classify `Detected`/`Silent`).
 - **Level 4 fault events + campaign** (`fault.rs`, `campaign.rs`): 32-byte `FaultEvent { event_id, round_id, fault_class, location, detection, impact, latency_delta, reserved, gap_before, gap_after, syndrome_crc }` with `to_le_bytes`/`try_from_le_bytes`/`validate`; enums `FaultClass { Memory, Message, StaleData, Control, Timeout, Interface }`, `FaultDetection { Detected, Silent }`, `FaultImpact { None, Corrected, Logical }`; `fault_events_from_record_sweep`; `FaultSummary` (total/detected/silent/by_class/impact counts/silent_logical) with `silent_rate_interval()` and `silent_logical_rate_interval()` (Wilson 95%); `wilson_interval`; `run_fault_campaign` / `FaultCampaignConfig` / `FaultCampaignReport` (see Phase B above).
 - **Queue** (`queue.rs`): `QueueConfig::new(arrival_interval, servers, deadline_cycles)`, `simulate_queue` → `QueueReport { jobs, arrival_interval, servers, stable, makespan, max_backlog, mean_service, mean_wait, max_wait, p99_wait, mean_latency, p99_latency, missed_deadlines }`, `simulate_queue_jobs` → per-job `JobOutcome { arrival, wait, latency, missed_deadline }` + report.
@@ -223,7 +235,7 @@ LogicalCircuit -> lower() -> physical Circuit -> inject noise
 
 ### 3.14 Tests, CI, benchmarks
 
-- **388 tests** across the workspace at `18fc684` (`cargo test --workspace --all-features`); `qcc-certificate` has 79.
+- **399 tests** across the workspace at `1e19ed5` (`cargo test --workspace --all-features`); `qcc-certificate` has 85.
 - CI: fmt, clippy `-D warnings`, `cargo test --workspace`, `cargo test --workspace --all-features` on Rust 1.101.0.
 - Benches (custom `harness = false` main programs): `qcc-core/benches/ir_scale.rs`, `qcc-parse/benches/{lexer_scale,parse_scale}.rs`, `qcc-opt/benches/peephole_scale.rs`, `qcc-sched/benches/schedule_scale.rs`, `qcc-format/benches/format_scale.rs`, `qcc-sim/benches/sim_scale.rs`, `qcc-certificate/benches/decode_queue.rs`.
 - Historical budgets enforced in tests: `Node` 12 bytes, IR ≤64 B/gate (~25 measured), 10M gates parse/peephole/schedule budgets; M7 results (Apple Silicon release, historical — re-run locally): QASM→optimize→schedule→binary 10M nodes 4.53 s / 808 MiB; 10M-node JSON streaming 6.62 s / 861 MiB.
@@ -241,13 +253,13 @@ LogicalCircuit -> lower() -> physical Circuit -> inject noise
 | `crates/qcc-core/src/gate.rs` | `GateKind` enum (17 gates) |
 | `crates/qcc-core/src/circuit.rs` | Arena IR, `OpCode`, `Node`, `CertPolicy`, validation |
 | `crates/qcc-decode/src/graph.rs` | `DecoderGraph`, `dual_lower_bound` (exact ≤16 defects), `GreedyMatchingDecoder` |
-| `crates/qcc-decode/src/spacetime.rs` | `SpacetimeDecoder`, `decode_classified`, `ClassifiedSpacetimeCorrection` |
+| `crates/qcc-decode/src/spacetime.rs` | `SpacetimeDecoder`, `decode_classified`, `dual_lower_bound`, `exact_class_weights`, `SpacetimeClassDistribution` |
 | `crates/qcc-decode/src/css_spacetime.rs` | `CssSpacetimeDecoder` (X+Z sectors) |
 | `crates/qcc-qec/src/code.rs` | `StabilizerCode` constructors incl. `hypergraph_product` |
 | `crates/qcc-qec/src/noise.rs` | `NoiseModel`, `sample_faults`, statevector + stabilizer noisy runners |
 | `crates/qcc_certificate/src/certificate.rs` | 48-byte `Certificate`, invariants, CRCs, fixed-point helpers |
 | `crates/qcc_certificate/src/dual.rs` | `DualCertifiedDecoder` (level 1) |
-| `crates/qcc_certificate/src/spacetime.rs` | `SpacetimeCertifiedDecoder` (level 2 spacetime) |
+| `crates/qcc_certificate/src/spacetime.rs` | `SpacetimeCertifiedDecoder` (level 1 dual + level 2 class), `CssSpacetimeCertifiedDecoder` (two-sector pair), spacetime level-3 records |
 | `crates/qcc_certificate/src/harness.rs` | Level-3 intervals, `IntervalSideTable`, record sweep |
 | `crates/qcc_certificate/src/fault.rs` | `FaultEvent`, `FaultSummary`, `wilson_interval` |
 | `crates/qcc_certificate/src/campaign.rs` | `run_fault_campaign` |
@@ -264,7 +276,7 @@ LogicalCircuit -> lower() -> physical Circuit -> inject noise
 - Syndrome bit `i` = 1 iff error anticommutes with stabilizer `i` (same order as `StabilizerCode`).
 - A valid residual (`H c = d`) does not imply the ML class; weight-optimality does not imply class-optimality. Both are encoded in tests.
 - Class bits: `2j` = X-class / logical Z of logical qubit `j`; `2j+1` = Z-class / logical X.
-- Caps: exact enumeration ≤9 qubits; level-1 exact T-join ≤16 defects (`EXACT_DUAL_DEFECT_LIMIT`); class-aware spacetime ≤12 defects (`EXACT_CLASS_MATCH_LIMIT`) and ≤6 logical qubits (`MAX_CLASS_LOGICAL_QUBITS`); spacetime plain matching ≤16 defects (then greedy fallback).
+- Caps: exact enumeration ≤9 qubits; level-1 exact T-join ≤16 defects (`EXACT_DUAL_DEFECT_LIMIT`); class-aware spacetime ≤12 defects (`EXACT_CLASS_MATCH_LIMIT`) and ≤6 logical qubits (`MAX_CLASS_LOGICAL_QUBITS`); spacetime plain matching ≤16 defects (then greedy fallback); exact repeated-round class enumeration ≤20 edge variables (`MAX_EXACT_SPACETIME_EDGES`) and ≤6 logical qubits.
 - `parent_id` on a certificate is **not** covered by record CRCs (lookup key only); syndrome/correction CRCs are.
 - Guarded `if` regions are never rewritten across by a pass; decode nodes are classical fences too.
 - Two-qubit matrix ordering: `2*bit_a + bit_b`; clbits little-endian; qubit `q` is bit `q` of basis index.
@@ -286,9 +298,13 @@ LogicalCircuit -> lower() -> physical Circuit -> inject noise
 | Circuit-level repetition(3/5/7), uniform p=0.03, rounds=4, 1000 trials | certified failures 38/15/3; plain 91/26/3; ambiguous certs 99/24/7; 1 fallback at d=7; 2889 Pauli + 1886 meas + 1429 reset faults | empirical, stabilizer-simulated uniform noise |
 | Shor `[[9,1,3]]` depolarising + measurement noise | 291 → 46 failures/1000 | empirical, detector-level |
 | Toric code-capacity p=0.03, L=3/5/7 | 15 / 2 / 0 failures/1000 | empirical, odd distances only |
-| Host decode timing (Apple Silicon release) | plain 2 defects ~0.83–0.99 µs; certified 2 defects ~1.9–2.2 µs; certified 4 defects ~14–17 µs; toric tie ~25–30 µs; at 1 µs arrival class-aware is unstable in queue | measured wall-clock at assumed 1 GHz clock, not hardware cycles |
+| Host decode timing (Apple Silicon release) | plain 2 defects ~0.83–0.99 µs; certified 2 defects ~1.9–2.2 µs; certified 6 defects ~14–17 µs; toric tie ~25–30 µs; at 1 µs arrival class-aware is unstable in queue | measured wall-clock at assumed 1 GHz clock, not hardware cycles |
 | Fault campaign seed 2026, repetition(5), 24 rounds | 1272 events, 579 detected, 693 silent, 381 silent-logical (24 memory + 357 interface), fault-free queue stable | empirical pipeline model |
 | Composed budget | union bound of logical risk + Wilson 95% upper bound on silent-logical rate + queue timeout fraction | formula + tests; conservative, can be loose (e.g. 381/1272 silent logical gives ≈0.325 upper bound) |
+| Spacetime level-1 dual | equals exact DP weight for ≤16 defects on repetition(5) data + measurement cases; 18-defect repetition(19) fallback = 9.0; weighted certificates optimal when exact | proved DP + tested |
+| Two-sector CSS certificate | Shor X/Z/Y errors corrected with two valid level-2 records sharing syndrome CRC; both-sector measurement flips diagnosed; toric X-sector tie flagged ambiguous while Z sector optimal | tested |
+| Exact repeated-round distribution | matches direct 256-config enumeration for repetition(3) one round; data-error slice-1 best class 1; measurement-flip syndrome best class 0; >20 edges rejected | exact enumeration + tested |
+| Level-3 repeated-round record | Hoeffding intervals from exact distribution (4096 samples, alpha=0.05) → `BOUNDED` for separated best class, `AMBIGUOUS` for wrong chosen class, `UNVERIFIED` for wrong correction; coverage ≥85% over 200 trials | sampling + statistical test |
 
 ---
 
@@ -299,7 +315,8 @@ LogicalCircuit -> lower() -> physical Circuit -> inject noise
 - All matching decoders reject hyperedge codes (Steane needs `LookupDecoder`; BB/qLDPC codes need a future BP+OSD/Relay decoder).
 - `SpacetimeDecoder::decode_classified` is a degenerate minimum-weight class decoder (per-class min weight + matching multiplicity), not an exact partition-function ML decoder; single-sector only.
 - `CssSpacetimeDecoder` treats X and Z sectors independently (ignores Y correlations); there is no combined two-sector certificate record yet.
-- Measurement-error-aware **level-1/3** certificates do not exist (spacetime wrapper emits level-2 class records only; no level-3 side table for spacetime classes).
+- Scalable repeated-round level-3 estimates do not exist: exact repeated-round class distributions cap at 20 edge variables / 6 logical qubits (tiny instances), and there is no importance-sampling or partition-function estimator for larger repeated-round instances yet.
+- A single combined two-sector certificate record does not exist: `CssSpacetimeCertifiedDecoder` returns a pair of 48-byte level-2 records (one per sector) plus the combined correction.
 - Full LP/blossom dual certificates do not exist; above 16 defects the dual is the cheap nearest-defect bound and there is no branch-and-bound beyond the DP limit.
 - `run_fault_campaign` injects modelled pipeline/check-level faults, not gate-level or analog bit-flip simulation of a decoder implementation.
 - Composed budget is a conservative union bound, not a joint-probability/independence model; no joint shot calibration yet.
@@ -311,13 +328,13 @@ LogicalCircuit -> lower() -> physical Circuit -> inject noise
 
 ## 8. Suggested next steps
 
-1. **Proposal consolidation (F, non-code):** fold results into the DPhil proposal preliminary-results section and refine aims (novelty anchor: composed decoder-failure-and-timeout budget; core vs stretch aim; timeline/risk register). Keep the honest labelling above.
-2. **Measurement-error-aware level-1/3 certificates** and a combined two-sector CSS certificate.
-3. **Large-defect level-1 scaling:** cluster/local-improvement duals or bounded branch-and-bound above 16 defects; test repetition(7+) and toric.
-4. **Decoder speed:** class-aware spacetime decoding is allocation-heavy (2–30 µs measured); optimise before making cycle-budget claims.
-5. **qLDPC / BB codes:** add hyperedge-capable BP+OSD (or Relay-style) decoder; run spacetime decoding/certificates on BB-code memory circuits.
-6. **Circuit-level depth:** decoded mid-circuit feedback, leakage/reset-aware noise, circuit-level toric/Shor scaling.
-7. **FPGA / hardware (optional/stretch):** only if a board and toolchain time exist; currently no hardware interface.
+1. **Scalable repeated-round level-3 estimates (next):** replace the tiny exact edge-enumeration oracle with a sampling or importance-sampling estimator of repeated-round class probabilities for repetition(5/7) and toric, calibrated against the exact oracle where it applies.
+2. **Large-defect level-1 scaling:** cluster/local-improvement duals or bounded branch-and-bound above 16 defects in both the code-capacity graph and the spacetime graph; test repetition(7+) and toric.
+3. **Decoder speed:** class-aware spacetime decoding is allocation-heavy (2–30 µs measured); optimise before making cycle-budget claims.
+4. **qLDPC / BB codes:** add hyperedge-capable BP+OSD (or Relay-style) decoder; run spacetime decoding/certificates on BB-code memory circuits.
+5. **Circuit-level depth:** decoded mid-circuit feedback, leakage/reset-aware noise, circuit-level toric/Shor scaling.
+6. **FPGA / hardware (optional/stretch):** only if a board and toolchain time exist; currently no hardware interface.
+7. **Consolidation (F, when needed):** fold results, tables and caveats into the proposal preliminary-results section.
 
 Keep `docs/decisions.md` (D18–D23) updated and record negative results instead of deleting them.
 
@@ -346,7 +363,8 @@ cargo test -p qcc-certificate --test circuit_noise -- --nocapture
 cargo test -p qcc-certificate --test fault_campaign -- --nocapture
 cargo test -p qcc-decode --test spacetime -- --nocapture
 cargo test -p qcc-decode --test css_spacetime -- --nocapture
-cargo test -p qcc_certificate --test failure_budget -- --nocapture
+cargo test -p qcc-certificate --test spacetime_measurement_certificates -- --nocapture
+cargo test -p qcc-certificate --test failure_budget -- --nocapture
 
 # benches
 cargo bench -p qcc-certificate --bench decode_queue
